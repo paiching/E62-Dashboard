@@ -32,6 +32,7 @@
     { "code": "sensor.limits", "label": "警報範圍", "type": "card", "roles": ["operator", "guest"], "children": [
       { "code": "sensor.limits.edit", "label": "編輯上下限", "type": "action" }
     ] },
+    { "code": "sensor.rename", "label": "更改感應器名稱", "type": "action" },
     { "code": "alarms.ack", "label": "解除警報", "type": "action", "roles": ["operator"] },
     { "code": "sensor.records", "label": "下載解除警報紀錄", "type": "action", "roles": ["operator", "guest"] }
   ] },

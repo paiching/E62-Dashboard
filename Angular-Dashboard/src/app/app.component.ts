@@ -387,6 +387,14 @@ export class AppComponent implements OnInit, OnDestroy {
   editLow: number | null = 0;
   editHigh: number | null = 0;
   channelLimits: Record<string, AlarmLimits> = {};
+  /** Names given in the app, by channel id. */
+  channelNames: Record<string, string> = {};
+  renamingSensor = false;
+  sensorNameDraft = "";
+  sensorNameSaving = false;
+  readonly sensorNameMaxLength = 40;
+  @ViewChild("sensorNameInput")
+  private sensorNameInput?: ElementRef<HTMLInputElement>;
   /** Type whose default limits the settings card is editing. */
   defaultLimitsType = "temperature";
   defaultLow: number | null = 2;
@@ -517,6 +525,7 @@ export class AppComponent implements OnInit, OnDestroy {
           }));
         this.appSettings = result.settings;
         this.channelLimits = result.channelLimits ?? {};
+        this.channelNames = result.channelNames ?? {};
         this.alarmReleases = result.alarmReleases ?? {};
         this.alarmRecordCounts = result.alarmRecordCounts ?? {};
         this.alarmLatches = result.alarmLatches ?? {};
@@ -1180,6 +1189,7 @@ export class AppComponent implements OnInit, OnDestroy {
     };
     this.editLow = limits.low;
     this.editHigh = limits.high;
+    this.renamingSensor = false;
     this.modalMessage = "";
     this.modalFailed = false;
     this.focusSensorEditor();
@@ -1328,8 +1338,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.channels = this.channels.map((channel): SensorChannel => {
       const limits =
         this.channelLimits[channel.id] ?? this.defaultLimitsFor(channel);
+      const deviceName = channel.device_name ?? channel.name;
       const next: SensorChannel = {
         ...channel,
+        name: this.channelNames?.[channel.id] ?? deviceName,
+        device_name: deviceName,
         web_lo: limits.low,
         web_hi: limits.high,
         limit_source: this.channelLimits[channel.id] ? "custom" : "default",
@@ -1798,6 +1811,68 @@ export class AppComponent implements OnInit, OnDestroy {
       return true;
     } finally {
       this.releaseReasonsSaving = false;
+    }
+  }
+  startRenameSensor(): void {
+    if (!this.selectedSensor || !this.can("sensor.rename")) return;
+    this.sensorNameDraft = this.selectedSensor.name;
+    this.renamingSensor = true;
+    window.setTimeout(() => this.sensorNameInput?.nativeElement.select());
+  }
+  cancelRenameSensor(): void {
+    if (!this.sensorNameSaving) this.renamingSensor = false;
+  }
+  /** A blank name, or the device's own, goes back to the device name. */
+  async saveSensorName(name = this.sensorNameDraft): Promise<void> {
+    const sensor = this.selectedSensor;
+    if (!sensor || !this.session || this.sensorNameSaving) return;
+    const id = sensor.id;
+    const deviceName = sensor.device_name ?? sensor.name;
+    const text = name.trim().replace(/\s+/g, " ");
+    const custom = text && text !== deviceName ? text : null;
+    if (custom && custom.length > this.sensorNameMaxLength) {
+      this.modalFailed = true;
+      this.modalMessage = `感應器名稱不可超過 ${this.sensorNameMaxLength} 個字`;
+      return;
+    }
+    this.sensorNameSaving = true;
+    try {
+      if (this.db.available) {
+        const saved = await this.db.saveChannelName(
+          this.session.token,
+          id,
+          custom,
+        );
+        if (!saved) throw new Error("未收到儲存結果，請重新啟動桌面程式");
+        this.channelNames = saved;
+      } else {
+        const names = { ...this.channelNames };
+        if (custom) names[id] = custom;
+        else delete names[id];
+        this.channelNames = names;
+      }
+      this.refreshLimitDisplay();
+      if (this.selectedSensor?.id === id) {
+        this.selectedSensor = {
+          ...this.selectedSensor,
+          name: custom ?? deviceName,
+          device_name: deviceName,
+        };
+        this.renamingSensor = false;
+        this.modalFailed = false;
+        this.modalMessage = custom
+          ? this.db.available
+            ? "名稱已儲存，報表與匯出也會使用新名稱"
+            : "名稱已套用（瀏覽器預覽，僅本次有效）"
+          : "已恢復設備原本的名稱";
+      }
+    } catch (error) {
+      this.modalFailed = true;
+      this.modalMessage = (
+        error instanceof Error ? error.message : "名稱儲存失敗"
+      ).replace(/^Error invoking remote method '[^']*': Error: /, "");
+    } finally {
+      this.sensorNameSaving = false;
     }
   }
   private async saveSensorLimits(useDefault = false): Promise<void> {

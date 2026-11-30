@@ -2153,8 +2153,74 @@
       <div>
         <span>CH{{ selectedSensor.id }}</span>
         <div>
-          <h2>{{ selectedSensor.name }}</h2>
-          <small>{{ formatDateTime(selectedSensor.time) }}</small>
+          <form
+            class="sensor-rename-form"
+            *ngIf="renamingSensor; else sensorTitle"
+            (ngSubmit)="saveSensorName()"
+          >
+            <input
+              #sensorNameInput
+              name="sensorName"
+              [(ngModel)]="sensorNameDraft"
+              [maxlength]="sensorNameMaxLength"
+              [placeholder]="selectedSensor.device_name ?? ''"
+              aria-label="感應器名稱"
+              (keydown.escape)="$event.stopPropagation(); cancelRenameSensor()"
+              [disabled]="sensorNameSaving"
+            /><button
+              type="submit"
+              class="icon-button"
+              [disabled]="sensorNameSaving"
+              aria-label="儲存名稱"
+              title="儲存名稱"
+            >
+              <mat-icon>check_circle</mat-icon></button
+            ><button
+              type="button"
+              class="icon-button"
+              (click)="cancelRenameSensor()"
+              [disabled]="sensorNameSaving"
+              aria-label="取消"
+              title="取消"
+            >
+              <mat-icon>close</mat-icon>
+            </button>
+          </form>
+          <ng-template #sensorTitle>
+            <div class="sensor-title-row">
+              <h2>{{ selectedSensor.name }}</h2>
+              <button
+                type="button"
+                class="sensor-rename-button"
+                *ngIf="can('sensor.rename')"
+                (click)="startRenameSensor()"
+                aria-label="更改感應器名稱"
+                title="更改名稱"
+              >
+                <mat-icon>edit</mat-icon>
+              </button>
+            </div>
+          </ng-template>
+          <small
+            >{{ formatDateTime(selectedSensor.time)
+            }}<ng-container
+              *ngIf="
+                selectedSensor.device_name &&
+                selectedSensor.device_name !== selectedSensor.name
+              "
+            >
+              · 設備原名：{{ selectedSensor.device_name }}
+              <button
+                type="button"
+                class="sensor-name-reset"
+                *ngIf="can('sensor.rename')"
+                (click)="saveSensorName('')"
+                [disabled]="sensorNameSaving"
+              >
+                恢復原名
+              </button></ng-container
+            ></small
+          >
         </div>
       </div>
       <button

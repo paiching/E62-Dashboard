@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld("c62Db", {
   logout: (token) => ipcRenderer.invoke("auth:logout", token),
   saveSetting: (token, key, value) =>
     ipcRenderer.invoke("settings:save", { token, key, value }),
+  saveChannelName: (token, channelId, name) =>
+    ipcRenderer.invoke("channels:save-name", { token, channelId, name }),
   saveChannelLimits: (token, channelId, limits) =>
     ipcRenderer.invoke("channels:save-limits", { token, channelId, limits }),
   releaseAlarm: (token, channelId, reason, saveAsOption = false) =>

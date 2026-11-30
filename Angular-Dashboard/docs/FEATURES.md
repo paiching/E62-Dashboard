@@ -19,7 +19,7 @@
 | 3 | 趨勢圖 | 多通道即時溫度曲線比較 | `trends.view` |
 | 4 | 報表資料 | 歷史資料查詢、分頁、CSV 匯出 | `reports.view`／`reports.export` |
 | 5 | 警報中心 | 集中檢視警報與異常通道 | `alarms.view` |
-| 6 | 通道詳細視窗 | 個別通道統計、上下限設定、解除警報 | `sensor.detail`／`sensor.limits.edit`／`alarms.ack` |
+| 6 | 通道詳細視窗 | 個別通道統計、更改感應器名稱（儲存於 SQLite，同步不覆蓋，可恢復原名）、上下限設定、解除警報 | `sensor.detail`／`sensor.rename`／`sensor.limits.edit`／`alarms.ack` |
 | 7 | 帳號權限 | 帳號 CRUD、角色與各項權限勾選 | `users.manage` |
 | 8 | 設定 | 資料來源、提醒、警報、資料庫維護等系統設定 | `settings.manage`（各卡片另有權限） |
 | 9 | 使用說明 | 操作手冊、互動導覽、常見問題、版本更新紀錄；每頁右上角「？」直接在該頁導覽本頁功能 | 所有帳號 |

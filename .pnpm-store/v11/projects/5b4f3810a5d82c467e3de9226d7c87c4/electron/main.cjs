@@ -64,6 +64,9 @@ function registerIpc() {
   ipcMain.handle("settings:save", (_event, input) =>
     db.saveSetting(input.token, input.key, input.value),
   );
+  ipcMain.handle("channels:save-name", (_event, input) =>
+    db.saveChannelName(input.token, input.channelId, input.name),
+  );
   ipcMain.handle("channels:save-limits", (_event, input) =>
     db.saveChannelLimits(input.token, input.channelId, input.limits),
   );

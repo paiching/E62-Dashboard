@@ -51,6 +51,7 @@ function initializeDatabase(userDataPath, forceMockMode = false) {
     CREATE TABLE IF NOT EXISTS role_permissions(role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,PRIMARY KEY(role_id,permission_id));
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,username TEXT NOT NULL UNIQUE COLLATE NOCASE,display_name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',email TEXT NOT NULL DEFAULT '',password_hash TEXT NOT NULL,role_id INTEGER NOT NULL REFERENCES roles(id),channel_scope TEXT NOT NULL DEFAULT 'all',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS menu_items(id INTEGER PRIMARY KEY AUTOINCREMENT,menu_key TEXT NOT NULL UNIQUE,label TEXT NOT NULL,icon TEXT NOT NULL,route TEXT NOT NULL,sort_order INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,required_permission TEXT);
+    CREATE TABLE IF NOT EXISTS channel_names(channel_id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS sensor_channels(channel_id TEXT PRIMARY KEY,name TEXT NOT NULL,sv REAL,alarm_low REAL,alarm_high REAL,last_pv REAL,last_state TEXT NOT NULL DEFAULT 'ok',last_seen_at TEXT,raw_json TEXT NOT NULL DEFAULT '{}',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS channel_limits(channel_id TEXT PRIMARY KEY REFERENCES sensor_channels(channel_id),low REAL NOT NULL,high REAL NOT NULL,CHECK(low < high));
     CREATE TABLE IF NOT EXISTS sensor_readings(id INTEGER PRIMARY KEY AUTOINCREMENT,batch_id TEXT NOT NULL,channel_id TEXT NOT NULL,pv REAL,sv REAL,state TEXT NOT NULL,alarm_low REAL,alarm_high REAL,recorded_at TEXT NOT NULL,received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,source TEXT NOT NULL DEFAULT 'api',raw_json TEXT NOT NULL,FOREIGN KEY(channel_id) REFERENCES sensor_channels(channel_id));
@@ -591,6 +592,7 @@ function login(username, password) {
     session,
     settings: visibleSettings(session),
     channelLimits: channelLimitsObject(),
+    channelNames: channelNamesObject(),
     alarmReleases: alarmReleasesObject(),
     alarmRecordCounts: alarmRecordCounts(),
     alarmLatches: alarmLatchesObject(),
@@ -1061,6 +1063,41 @@ function channelLimitsObject() {
       .map((row) => [row.channel_id, { low: row.low, high: row.high }]),
   );
 }
+/** Names given in the app; they win over the device's own name. */
+function channelNamesObject() {
+  return Object.fromEntries(
+    database
+      .prepare("SELECT channel_id,name FROM channel_names")
+      .all()
+      .map((row) => [row.channel_id, row.name]),
+  );
+}
+const CHANNEL_NAME_MAX_LENGTH = 40;
+/** A blank or null name goes back to the device's own name. */
+function saveChannelName(token, channelId, name) {
+  requireSession(token, "sensor.rename");
+  const id = String(channelId ?? "").trim();
+  if (
+    !database
+      .prepare("SELECT 1 FROM sensor_channels WHERE channel_id=?")
+      .get(id)
+  )
+    throw new Error("通道不存在，請先刷新資料");
+  if (name != null && typeof name !== "string")
+    throw new Error("感應器名稱必須為文字");
+  const text = String(name ?? "").trim().replace(/\s+/g, " ");
+  if (text.length > CHANNEL_NAME_MAX_LENGTH)
+    throw new Error(`感應器名稱不可超過 ${CHANNEL_NAME_MAX_LENGTH} 個字`);
+  if (text)
+    database
+      .prepare(
+        "INSERT INTO channel_names(channel_id,name) VALUES(?,?) ON CONFLICT(channel_id) DO UPDATE SET name=excluded.name,updated_at=CURRENT_TIMESTAMP",
+      )
+      .run(id, text);
+  else
+    database.prepare("DELETE FROM channel_names WHERE channel_id=?").run(id);
+  return channelNamesObject();
+}
 const TYPE_UNITS = { temperature: "°C", humidity: "%" };
 function channelType(channel) {
   return String(channel?.type ?? "").trim() || "temperature";
@@ -1216,6 +1253,7 @@ function hydrateChannels(channels, now = Date.now()) {
   );
   const releases = alarmReleasesObject();
   const latches = alarmLatchesObject();
+  const names = channelNamesObject();
   return applyChannelLimits(channels).map((channel) => {
     const id = String(channel.id ?? "").trim(),
       latest = Date.parse(normalizeDate(channel.time) || "") || now,
@@ -1224,6 +1262,8 @@ function hydrateChannels(channels, now = Date.now()) {
     return {
       ...channel,
       id,
+      name: names[id] ?? channel.name,
+      device_name: channel.name,
       time: normalizeDate(channel.time) || null,
       history: points,
       min: summary.min,
@@ -1592,8 +1632,8 @@ function reportWhere(filter = {}) {
   const clauses = [],
     values = [];
   if (filter.query) {
-    clauses.push("(r.channel_id LIKE ? OR c.name LIKE ?)");
-    values.push(`%${filter.query}%`, `%${filter.query}%`);
+    clauses.push("(r.channel_id LIKE ? OR c.name LIKE ? OR n.name LIKE ?)");
+    values.push(`%${filter.query}%`, `%${filter.query}%`, `%${filter.query}%`);
   }
   if (filter.state && filter.state !== "all") {
     clauses.push("r.state=?");
@@ -1619,12 +1659,12 @@ function queryReport(token, filter = {}) {
     offset = Math.max(0, Number(filter.offset) || 0);
   const total = database
     .prepare(
-      `SELECT COUNT(*) AS count FROM sensor_readings r JOIN sensor_channels c ON c.channel_id=r.channel_id ${where.sql}`,
+      `SELECT COUNT(*) AS count FROM sensor_readings r JOIN sensor_channels c ON c.channel_id=r.channel_id LEFT JOIN channel_names n ON n.channel_id=r.channel_id ${where.sql}`,
     )
     .get(...where.values).count;
   const rows = database
     .prepare(
-      `SELECT r.id,r.batch_id,r.channel_id AS id,c.name,r.pv,r.sv,r.state,r.alarm_low AS web_lo,r.alarm_high AS web_hi,r.recorded_at AS time,r.source,r.raw_json FROM sensor_readings r JOIN sensor_channels c ON c.channel_id=r.channel_id ${where.sql} ORDER BY r.recorded_at DESC,CAST(r.channel_id AS INTEGER) LIMIT ? OFFSET ?`,
+      `SELECT r.id,r.batch_id,r.channel_id AS id,COALESCE(n.name,c.name) AS name,r.pv,r.sv,r.state,r.alarm_low AS web_lo,r.alarm_high AS web_hi,r.recorded_at AS time,r.source,r.raw_json FROM sensor_readings r JOIN sensor_channels c ON c.channel_id=r.channel_id LEFT JOIN channel_names n ON n.channel_id=r.channel_id ${where.sql} ORDER BY r.recorded_at DESC,CAST(r.channel_id AS INTEGER) LIMIT ? OFFSET ?`,
     )
     .all(...where.values, limit, offset)
     .map((row) => {
@@ -1659,7 +1699,7 @@ async function exportReport(token, filter, browserWindow, dialog) {
   const where = reportWhere(filter),
     rows = database
       .prepare(
-        `SELECT r.channel_id AS id,c.name,r.state,r.pv,r.sv,r.alarm_low AS low,r.alarm_high AS high,r.recorded_at AS time,r.source,r.raw_json FROM sensor_readings r JOIN sensor_channels c ON c.channel_id=r.channel_id ${where.sql} ORDER BY r.recorded_at DESC,CAST(r.channel_id AS INTEGER)`,
+        `SELECT r.channel_id AS id,COALESCE(n.name,c.name) AS name,r.state,r.pv,r.sv,r.alarm_low AS low,r.alarm_high AS high,r.recorded_at AS time,r.source,r.raw_json FROM sensor_readings r JOIN sensor_channels c ON c.channel_id=r.channel_id LEFT JOIN channel_names n ON n.channel_id=r.channel_id ${where.sql} ORDER BY r.recorded_at DESC,CAST(r.channel_id AS INTEGER)`,
       )
       .all(...where.values)
       .map((row) => ({
@@ -1722,7 +1762,7 @@ function alarmReleaseRows(channelId) {
   const id = String(channelId ?? "").trim();
   return database
     .prepare(
-      "SELECT a.channel_id AS id,COALESCE(c.name,'') AS name,a.alarm_reason,a.release_reason,a.display_name,a.username,a.released_at,a.cleared_at,a.active FROM alarm_releases a LEFT JOIN sensor_channels c ON c.channel_id=a.channel_id WHERE a.channel_id=? ORDER BY a.released_at DESC,a.id DESC",
+      "SELECT a.channel_id AS id,COALESCE(n.name,c.name,'') AS name,a.alarm_reason,a.release_reason,a.display_name,a.username,a.released_at,a.cleared_at,a.active FROM alarm_releases a LEFT JOIN sensor_channels c ON c.channel_id=a.channel_id LEFT JOIN channel_names n ON n.channel_id=a.channel_id WHERE a.channel_id=? ORDER BY a.released_at DESC,a.id DESC",
     )
     .all(id);
 }
@@ -2012,6 +2052,8 @@ module.exports = {
   logout,
   saveSetting,
   saveChannelLimits,
+  saveChannelName,
+  channelNamesObject,
   releaseAlarm,
   releaseReasonUsage,
   renameReleaseReason,

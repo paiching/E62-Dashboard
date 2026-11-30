@@ -40,7 +40,10 @@ export function alarmReleaseExpired(
 }
 export interface SensorChannel {
   id: string;
+  /** Name shown everywhere: the one given in the app, else the device's. */
   name: string;
+  /** The name the device or API reports. */
+  device_name?: string;
   /** API v1 measurement kind, e.g. "temperature" or "humidity". */
   type?: string;
   /** API v1 display unit, e.g. "°C" or "%"; may be an empty string. */

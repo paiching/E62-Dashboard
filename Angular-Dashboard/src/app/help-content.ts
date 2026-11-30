@@ -218,7 +218,8 @@ export const HELP_CHAPTERS: HelpChapter[] = [
     icon: "monitor_heart",
     view: "overview",
     permission: "sensor.detail",
-    summary: "查看單一監測點的統計、設定個別上下限、解除警報與下載紀錄。",
+    summary:
+      "查看單一監測點的統計、更改名稱、設定個別上下限、解除警報與下載紀錄。",
     sections: [
       {
         heading: "開啟方式",
@@ -234,6 +235,16 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         ],
       },
       {
+        heading: "更改感應器名稱",
+        steps: [
+          "在儀錶板點卡片名稱，開啟通道詳細視窗。",
+          "按名稱旁的鉛筆圖示，輸入新名稱（最多 40 個字）。",
+          "按打勾或 Enter 儲存；按 X 或 Esc 取消。",
+          "改過名稱後，標題下方會顯示「設備原名」；按「恢復原名」即可改回設備原本的名稱。",
+        ],
+        tip: "新名稱會用在儀錶板、趨勢圖、報表與匯出，設備同步也不會覆蓋。需要「更改感應器名稱」權限，預設只有管理員有；管理員可在「帳號權限 → 角色 → 通道詳細視窗」勾選開放給其他角色。",
+      },
+      {
         heading: "設定個別上下限",
         steps: [
           "在「下限」「上限」輸入數值（下限必須小於上限）。",
@@ -245,6 +256,14 @@ export const HELP_CHAPTERS: HelpChapter[] = [
       },
     ],
     tour: [
+      {
+        view: "overview",
+        openSensor: true,
+        target: ".sensor-rename-button",
+        title: "更改名稱",
+        text: "按鉛筆圖示即可替這個感應器取名，例如「冷藏櫃 A」；儲存後各頁面都會使用新名稱。",
+        permission: "sensor.rename",
+      },
       {
         view: "overview",
         openSensor: true,
@@ -705,6 +724,7 @@ export const HELP_CHANGELOG: HelpChange[] = [
   {
     date: "2026-11-30",
     items: [
+      "通道詳細視窗可更改感應器名稱：按名稱旁的鉛筆圖示即可，儀錶板、趨勢圖、報表與匯出都會使用新名稱，也能恢復設備原名。預設只有管理員可改，可在「帳號權限 → 角色」的「通道詳細視窗」勾選「更改感應器名稱」開放給其他角色。",
       "資料設定新增「資料區間」：卡片的最低、平均、最高值改為統計最近 1、5、15 分鐘或 1 小時，長時間運作後刷新也不會變慢。",
       "右上角「？」改為直接在目前頁面導覽本頁功能，結束後回到原本的頁面與分頁；完整手冊請由左側「使用說明」開啟。",
     ],

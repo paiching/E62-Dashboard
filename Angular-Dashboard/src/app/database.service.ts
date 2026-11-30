@@ -19,6 +19,7 @@ export interface DatabaseLogin {
   session: UserSession;
   settings: Record<string, unknown>;
   channelLimits: Record<string, AlarmLimits>;
+  channelNames?: Record<string, string>;
   alarmReleases?: Record<string, AlarmRelease>;
   alarmRecordCounts?: Record<string, number>;
   alarmLatches?: Record<string, AlarmLatch>;
@@ -142,6 +143,11 @@ interface C62DatabaseBridge {
     key: string,
     value: unknown,
   ): Promise<Record<string, unknown>>;
+  saveChannelName?(
+    token: string,
+    channelId: string,
+    name: string | null,
+  ): Promise<Record<string, string>>;
   saveChannelLimits(
     token: string,
     channelId: string,
@@ -239,6 +245,9 @@ export class DatabaseService {
   }
   saveSetting(token: string, key: string, value: unknown) {
     return window.c62Db?.saveSetting(token, key, value);
+  }
+  saveChannelName(token: string, channelId: string, name: string | null) {
+    return window.c62Db?.saveChannelName?.(token, channelId, name);
   }
   saveChannelLimits(
     token: string,
