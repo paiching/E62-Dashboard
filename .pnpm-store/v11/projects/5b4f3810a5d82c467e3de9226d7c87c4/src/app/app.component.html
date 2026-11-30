@@ -160,9 +160,9 @@
       <button
         type="button"
         class="icon-button topbar-help"
-        (click)="openHelp()"
-        title="使用說明"
-        aria-label="開啟本頁使用說明"
+        (click)="startPageTour()"
+        title="導覽本頁功能"
+        aria-label="導覽本頁功能"
       >
         <mat-icon>help_outline</mat-icon>
       </button>
@@ -1469,6 +1469,39 @@
                 </fieldset>
               </div>
             </article>
+            <article *ngIf="can('settings.data.stats-window')" data-card="stats-window" class="panel info-card settings-edit-card">
+              <span><mat-icon>schedule</mat-icon></span>
+              <div>
+                <fieldset
+                  class="card-fields"
+                  [disabled]="!can('settings.data.stats-window.edit')"
+                >
+                  <h3>資料區間</h3>
+                  <p>卡片上的最低、平均、最高值只統計這段時間內的讀值。</p>
+                  <select
+                    [(ngModel)]="appSettings['report.stats_window_minutes']"
+                    aria-label="資料區間"
+                  >
+                    <option
+                      *ngFor="let option of statsWindowOptions"
+                      [ngValue]="option.minutes"
+                    >
+                      {{ option.label }}
+                    </option></select
+                  ><button
+                    class="secondary-button"
+                    (click)="
+                      saveDatabaseSetting(
+                        'report.stats_window_minutes',
+                        appSettings['report.stats_window_minutes']
+                      )
+                    "
+                  >
+                    儲存區間
+                  </button>
+                </fieldset>
+              </div>
+            </article>
             <article *ngIf="can('settings.data.api-url')" data-card="api-url" class="panel info-card settings-edit-card">
               <span><mat-icon>dns</mat-icon></span>
               <div>
@@ -2178,19 +2211,25 @@
     </div>
     <div
       class="sensor-stats"
-      aria-label="歷史溫度統計"
+      [attr.aria-label]="statsWindowLabel + '統計'"
       *ngIf="can('sensor.stats')"
     >
+      <p
+        class="sensor-stats-window"
+        [title]="'最低、平均、最高只統計最近 ' + statsWindowLabel"
+      >
+        <mat-icon aria-hidden="true">schedule</mat-icon>{{ statsWindowLabel }}
+      </p>
       <div>
-        <span>歷史最低（MIN）</span
+        <span>最低（MIN）</span
         ><b>{{ formatValue(selectedSensor.min) }} {{ unit(selectedSensor) }}</b>
       </div>
       <div>
-        <span>歷史平均（AVG）</span
+        <span>平均（AVG）</span
         ><b>{{ formatValue(selectedSensor.avg) }} {{ unit(selectedSensor) }}</b>
       </div>
       <div>
-        <span>歷史最高（MAX）</span
+        <span>最高（MAX）</span
         ><b>{{ formatValue(selectedSensor.max) }} {{ unit(selectedSensor) }}</b>
       </div>
     </div>

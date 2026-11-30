@@ -66,6 +66,7 @@ const SETTING_PERMISSIONS = {
   "api.v1_url": "settings.data.api-url.edit",
   "api.v1_credentials": "settings.data.api-token.edit",
   "report.retention_days": "settings.data.retention.edit",
+  "report.stats_window_minutes": "settings.data.stats-window.edit",
   "dashboard.show_status": "settings.alarm.status-bar.edit",
   "alarms.default_limits": "settings.alarm.default-limits.edit",
   "alarms.type_default_limits": "settings.alarm.default-limits.edit",

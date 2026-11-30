@@ -24,6 +24,10 @@ const DEFAULT_API_URL = "http://192.168.68.50:8088/api/v1/latest";
 // EdgeSense API v1 (login cookie + /channels/current) for "live-multi".
 const DEFAULT_API_V1_URL = "http://127.0.0.1:8765";
 const DATA_MODES = ["mock", "mock-multi", "live", "live-multi"];
+// Card MIN/AVG/MAX cover only this recent window, so each sync reads a few
+// rows per channel instead of the whole retained history.
+const STATS_WINDOW_MINUTES = [1, 5, 15, 60];
+const DEFAULT_STATS_WINDOW_MINUTES = 15;
 const API_V1_CREDENTIALS_KEY = "api.v1_credentials";
 const json = (value) => JSON.stringify(value);
 function parseJson(value, fallback = null) {
@@ -194,6 +198,12 @@ function seedDatabase() {
     ["api.auth_token", "", "api", "X-EC62-Token"],
     ["api.poll_interval_ms", 60000, "api", "自動同步間隔"],
     ["report.retention_days", 365, "report", "歷史資料保留天數"],
+    [
+      "report.stats_window_minutes",
+      DEFAULT_STATS_WINDOW_MINUTES,
+      "report",
+      "資料區間：最低／平均／最高只統計最近幾分鐘",
+    ],
     ["dashboard.show_status", true, "display", "顯示 Header 狀態列"],
     ["ui.default_view", "overview", "display", "登入後預設頁面"],
     [
@@ -292,6 +302,11 @@ function seedDatabase() {
       "UPDATE app_settings SET value_json='60000',updated_at=CURRENT_TIMESTAMP WHERE key='api.poll_interval_ms' AND value_json NOT IN ('10000','30000','60000')",
     )
     .run();
+  database
+    .prepare(
+      `UPDATE app_settings SET value_json=?,updated_at=CURRENT_TIMESTAMP WHERE key='report.stats_window_minutes' AND value_json NOT IN (${STATS_WINDOW_MINUTES.map((m) => `'${m}'`).join(",")})`,
+    )
+    .run(json(DEFAULT_STATS_WINDOW_MINUTES));
   database
     .prepare(
       "UPDATE app_settings SET value_json='\"settings\"' WHERE key='ui.default_view' AND value_json='\"account\"'",
@@ -694,6 +709,11 @@ function saveSetting(token, key, value) {
   if (key === "api.v1_url") value = normalizeApiV1Url(value);
   if (key === "api.poll_interval_ms" && ![10000, 30000, 60000].includes(value))
     throw new Error("刷新頻率僅支援 10、30、60 秒");
+  if (
+    key === "report.stats_window_minutes" &&
+    !STATS_WINDOW_MINUTES.includes(value)
+  )
+    throw new Error("資料區間僅支援每 1、5、15 分鐘或每小時");
   if (
     [
       "notifications.enabled",
@@ -1176,9 +1196,20 @@ function validateApiSnapshot(snapshot) {
   )
     throw new Error("API channel_count 與 channels 數量不符");
 }
-function hydrateChannels(channels) {
+function statsWindowMinutes() {
+  const minutes = Number(settingsObject()["report.stats_window_minutes"]);
+  return STATS_WINDOW_MINUTES.includes(minutes)
+    ? minutes
+    : DEFAULT_STATS_WINDOW_MINUTES;
+}
+function hydrateChannels(channels, now = Date.now()) {
+  // The window ends at each channel's latest reading, not the PC clock, so a
+  // device clock offset or a stale feed still shows its last window of data.
+  // recorded_at is an ISO string, so the string bound uses the
+  // (channel_id, recorded_at) index and stays fast however much history is kept.
+  const windowMs = statsWindowMinutes() * 60000;
   const stats = database.prepare(
-    "SELECT MIN(pv) AS min,MAX(pv) AS max,AVG(pv) AS avg,COUNT(pv) AS count FROM sensor_readings WHERE channel_id=?",
+    "SELECT MIN(pv) AS min,MAX(pv) AS max,AVG(pv) AS avg,COUNT(pv) AS count FROM sensor_readings WHERE channel_id=? AND recorded_at>=?",
   );
   const history = database.prepare(
     "SELECT recorded_at AS time,pv AS value FROM sensor_readings WHERE channel_id=? AND pv IS NOT NULL ORDER BY recorded_at DESC,id DESC LIMIT 500",
@@ -1187,7 +1218,8 @@ function hydrateChannels(channels) {
   const latches = alarmLatchesObject();
   return applyChannelLimits(channels).map((channel) => {
     const id = String(channel.id ?? "").trim(),
-      summary = stats.get(id),
+      latest = Date.parse(normalizeDate(channel.time) || "") || now,
+      summary = stats.get(id, new Date(latest - windowMs).toISOString()),
       points = history.all(id).reverse();
     return {
       ...channel,

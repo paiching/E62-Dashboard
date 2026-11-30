@@ -1,0 +1,178 @@
+<title>EdgeBox 硬體評估</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: single reading column, summary first, measured data → storage → risk → sizing tiers */
+:root {
+  --bg: #f6f7f8; --surface: #ffffff; --fg: #1c2328; --muted: #5d6870; --line: #dde2e6;
+  --accent: #0f6b7a; --accent-soft: #e2f1f3;
+  --ok: #2c7a3f; --warn: #a3620a; --warn-soft: #fbf0de; --crit: #b3261e; --crit-soft: #fbe5e3;
+  --font-body: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12171a; --surface: #1a2125; --fg: #e3e8eb; --muted: #9aa6ae; --line: #2c363c;
+  --accent: #5cc0cf; --accent-soft: #173439; --ok: #6cc282; --warn: #e0a24a; --warn-soft: #33281a;
+  --crit: #f08a82; --crit-soft: #3a1f1d; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12171a; --surface: #1a2125; --fg: #e3e8eb; --muted: #9aa6ae; --line: #2c363c;
+  --accent: #5cc0cf; --accent-soft: #173439; --ok: #6cc282; --warn: #e0a24a; --warn-soft: #33281a;
+  --crit: #f08a82; --crit-soft: #3a1f1d; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.7;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 32px 64px; }
+main { max-width: 880px; margin: 0 auto; display: grid; gap: 40px; }
+h1 { font-size: 1.9rem; line-height: 1.3; margin: 0; text-wrap: balance; }
+h2 { font-size: 1.25rem; margin: 0 0 12px; text-wrap: balance; }
+h3 { font-size: 1rem; margin: 0 0 6px; }
+p { margin: 0; max-width: 68ch; }
+.eyebrow { font-size: .78rem; letter-spacing: .08em; color: var(--accent); font-weight: 700; }
+.meta { color: var(--muted); font-size: .88rem; margin-top: 8px; }
+section { display: grid; gap: 14px; }
+.mono, td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 2px; }
+.stat b { font-family: var(--font-mono); font-size: 1.5rem; font-weight: 500; }
+.stat span { color: var(--muted); font-size: .85rem; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: .9rem; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: .82rem; background: var(--bg); }
+tr:last-child td { border-bottom: 0; }
+tr.hl td { background: var(--accent-soft); }
+td.num { text-align: right; white-space: nowrap; }
+.callout { border-radius: 8px; padding: 16px 18px; display: grid; gap: 8px; border-left: 4px solid; }
+.callout.crit { background: var(--crit-soft); border-color: var(--crit); }
+.callout.warn { background: var(--warn-soft); border-color: var(--warn); }
+.callout.info { background: var(--accent-soft); border-color: var(--accent); }
+.pill { display: inline-block; font-size: .75rem; padding: 1px 8px; border-radius: 99px; font-weight: 500; border: 1px solid currentColor; }
+.pill.crit { color: var(--crit); } .pill.warn { color: var(--warn); } .pill.ok { color: var(--ok); }
+.tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.tier { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.tier.rec { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tier dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: .9rem; }
+.tier dt { color: var(--muted); } .tier dd { margin: 0; }
+.tier .scope { color: var(--muted); font-size: .85rem; }
+ul { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.bar.warn i { background: var(--warn); }
+.bar.crit i { background: var(--crit); }
+small { color: var(--muted); }
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">EDGEBOX 1.0.0 · WINDOWS x64</div>
+    <h1>硬體需求與效能評估</h1>
+    <p class="meta">正式環境：2–3 個通道 · 實測日期 2026-11-30 · 測試機 Intel i9-10980HK（8 核 16 緒）/ 32 GB RAM / Windows 11</p>
+  </header>
+
+  <section>
+    <h2>結論</h2>
+    <div class="callout info">
+      <p>正式環境只有 2–3 個通道，<b>入門級工業電腦或迷你電腦就夠用</b>。程式記憶體約 300 MB，CPU 用量很低。3 個通道每 60 秒存一次、保留 1 年，歷史資料約 <b>3.6 GB</b>。</p>
+    </div>
+    <div class="callout warn">
+      <p><span class="pill warn">建議修正</span>　每次同步都會重新統計「全部歷史資料」。3 個通道、60 秒同步的情況下，資料累積到滿一年時，每次同步會花約 13 秒（i9 測試機；入門級 CPU 推估要 25–40 秒）。這段期間報表查詢、設定等資料庫操作都要等待，但還不至於超過同步間隔。如果同步間隔改成 10 秒，大約 2 個月後就會跟不上。修正的工作量不大，建議出貨前一併處理。</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>程式資源用量（實測）</h2>
+    <div class="stats">
+      <div class="stat"><b>~97 MB</b><span>安裝檔大小</span></div>
+      <div class="stat"><b>369 MB</b><span>安裝後佔用空間</span></div>
+      <div class="stat"><b>≤ 310 MB</b><span>記憶體（私有）</span></div>
+      <div class="stat"><b>≤ 5 %</b><span>CPU（單核心比例）</span></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>情境</th><th>工作集記憶體</th><th>私有記憶體</th><th>CPU（單核）</th></tr></thead>
+        <tbody>
+          <tr><td>登入畫面</td><td class="num">386–404 MB</td><td class="num">255–272 MB</td><td class="num">—</td></tr>
+          <tr><td>儀表板 200 通道，資料庫全新</td><td class="num">488–512 MB</td><td class="num">280–316 MB</td><td class="num">2–5 %</td></tr>
+          <tr><td>儀表板 200 通道，資料庫 524 MB</td><td class="num">411–439 MB</td><td class="num">270–304 MB</td><td class="num">1.5–3.4 %</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><small>模擬資料模式固定產生 200 個通道，所以實測是在比正式環境重得多的條件下進行。2–3 個通道只會顯示少數卡片，記憶體會在上表範圍或更低，約 250–300 MB。這一點是推估，沒有實測。工作管理員顯示的「工作集」會重複計算各程序共用的記憶體，所以實際佔用以私有記憶體為準。</small></p>
+  </section>
+
+  <section>
+    <h2>歷史資料的硬碟用量</h2>
+    <p>依實際資料庫推算，每筆讀數平均約 <span class="mono">2.26 KB</span>（含索引）。同步間隔可設定為 10、30、60 秒，保留天數預設 365 天。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>通道數</th><th>同步間隔</th><th>每天新增</th><th>保留 90 天</th><th>保留 1 年（預設）</th></tr></thead>
+        <tbody>
+          <tr><td>2</td><td>60 秒</td><td class="num">6.5 MB</td><td class="num">0.6 GB</td><td class="num">2.4 GB</td></tr>
+          <tr class="hl"><td>3</td><td>60 秒（預設）</td><td class="num">9.8 MB</td><td class="num">0.9 GB</td><td class="num">3.6 GB</td></tr>
+          <tr><td>3</td><td>30 秒</td><td class="num">19.5 MB</td><td class="num">1.8 GB</td><td class="num">7.1 GB</td></tr>
+          <tr><td>3</td><td>10 秒</td><td class="num">58.5 MB</td><td class="num">5.3 GB</td><td class="num">21.4 GB</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><small>就算用最頻繁的 10 秒同步，1 年也只需要約 21 GB，硬碟容量不是限制。</small></p>
+  </section>
+
+  <section>
+    <h2>同步耗時（滿 1 年資料時，推估）</h2>
+    <p>每次同步都會統計全部歷史資料，時間跟資料筆數成正比。在 i9 測試機上，每筆約需 8 微秒（以 23 萬筆實測推算）。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>3 通道，同步間隔</th><th>1 年總筆數</th><th>單次同步耗時</th><th style="width:34%">佔同步間隔的比例</th></tr></thead>
+        <tbody>
+          <tr><td>60 秒</td><td class="num">158 萬</td><td class="num">約 13 秒</td><td><div class="bar warn"><i style="width:21%"></i></div></td></tr>
+          <tr><td>30 秒</td><td class="num">315 萬</td><td class="num">約 25 秒</td><td><div class="bar warn"><i style="width:84%"></i></div></td></tr>
+          <tr><td>10 秒</td><td class="num">946 萬</td><td class="num">約 76 秒</td><td><div class="bar crit"><i style="width:100%"></i></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>入門級 CPU 的耗時大約是上表的 2–3 倍。把統計改成只算最近一段時間（例如最近 24 小時），同步時間就會固定在 1 秒以內，跟累積多少資料無關，硬體也可以選更低階的。</p>
+  </section>
+
+  <section>
+    <h2>建議硬體配備</h2>
+    <div class="tiers">
+      <div class="tier rec">
+        <h3>建議配備 <span class="pill ok">報價用</span></h3>
+        <div class="scope">2–3 通道，任一同步間隔（需先修正同步效能）</div>
+        <dl>
+          <dt>CPU</dt><dd>x64 4 核心（Intel N100 / N97、Celeron J6412、i3 等級）</dd>
+          <dt>記憶體</dt><dd>8 GB</dd>
+          <dt>硬碟</dt><dd>128 GB SSD（選 256 GB 較有餘裕）</dd>
+          <dt>外型</dt><dd>無風扇工業電腦或迷你電腦均可</dd>
+        </dl>
+      </div>
+      <div class="tier">
+        <h3>不修正程式時</h3>
+        <div class="scope">維持目前版本出貨</div>
+        <dl>
+          <dt>CPU</dt><dd>i3 / i5 4–6 核心以上，縮短每次同步的等待時間</dd>
+          <dt>記憶體</dt><dd>8 GB</dd>
+          <dt>硬碟</dt><dd>128–256 GB SSD</dd>
+          <dt>設定</dt><dd>同步間隔維持 60 秒；或把保留天數縮短為 90 天</dd>
+        </dl>
+      </div>
+    </div>
+    <h3>共同需求</h3>
+    <ul>
+      <li>作業系統：Windows 10 / 11 64 位元（Windows 本身約佔 30–40 GB，所以硬碟不建議小於 128 GB）</li>
+      <li>螢幕：1920×1080 以上</li>
+      <li>硬碟請用 SSD，避免傳統硬碟或品質較差的 eMMC，因為資料庫會持續寫入</li>
+      <li>建議加裝 UPS，避免突然斷電損壞資料庫，並定期備份 <span class="mono">%APPDATA%\angular-dashboard\data</span></li>
+      <li>網路：需能連到 EC62 / EdgeSense API 所在的區域網路</li>
+    </ul>
+    <p><small>程式本身只需要約 0.3 GB 記憶體。建議 8 GB 是為了讓 Windows 11 和更新、防毒等背景程式順暢執行；4 GB 雖然能跑，但會很吃緊。</small></p>
+  </section>
+
+  <section>
+    <h2>測試方式與限制</h2>
+    <ul>
+      <li>用最新程式碼打包後的 <span class="mono">app.asar</span> 實際執行，以模擬資料模式（固定 200 通道）運作，每 10 秒取樣一次，共 3 分鐘。</li>
+      <li>大資料庫情境使用現有 524 MB 資料庫的副本，原始檔沒有被修改。</li>
+      <li>2–3 個通道的數字是依照實測結果按比例推算的。尚未實測：live API 模式、24 小時以上的長時間記憶體趨勢，以及在 N100 等級機器上的實際表現。正式報價前，建議在目標機型上跑一次長時間測試。</li>
+      <li>安裝檔大小取自 11/23 那次成功打包的版本（96.8 MB）。這次打包時，最後產生解除安裝程式的步驟被 Windows 擋下（spawn EPERM），但程式主體不受影響。</li>
+    </ul>
+  </section>
+</main>

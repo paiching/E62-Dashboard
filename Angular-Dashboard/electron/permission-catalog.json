@@ -80,6 +80,9 @@
       { "code": "settings.data.poll-interval", "label": "更新頻率", "type": "card", "children": [
         { "code": "settings.data.poll-interval.edit", "label": "編輯", "type": "action" }
       ] },
+      { "code": "settings.data.stats-window", "label": "資料區間", "type": "card", "children": [
+        { "code": "settings.data.stats-window.edit", "label": "編輯", "type": "action" }
+      ] },
       { "code": "settings.data.api-url", "label": "API 資料端點", "type": "card", "children": [
         { "code": "settings.data.api-url.edit", "label": "編輯", "type": "action" }
       ] },

@@ -59,7 +59,7 @@ export interface HelpChange {
   items: string[];
 }
 
-export const HELP_UPDATED = "2026-11-27";
+export const HELP_UPDATED = "2026-11-30";
 
 export const HELP_CHAPTERS: HelpChapter[] = [
   {
@@ -81,16 +81,18 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         bullets: [
           "左側選單：切換儀錶板、趨勢圖、報表資料、警報中心、帳號權限、設定與使用說明。",
           "頂部標題列：顯示目前頁面名稱；儀錶板會另外顯示警報狀態列與即時時鐘。",
-          "右上角「？」：隨時打開與目前頁面相關的使用說明。",
+          "右上角「？」：在目前頁面直接開始導覽，逐一介紹這一頁的功能。",
+          "左側「使用說明」：完整操作手冊、搜尋與常見問題。",
           "左下角：目前登入的人員與角色，旁邊是登出按鈕。",
         ],
       },
       {
         heading: "互動導覽怎麼用",
-        text: "每個章節上方都有「開始互動導覽」。導覽會帶您到實際畫面，逐一框出重點並說明用途。",
+        text: "有兩種開始方式：在任何頁面按右上角「？」，會直接在這一頁逐一框出功能並說明；或在使用說明各章節按「開始互動導覽」。",
         bullets: [
           "按「下一步」或鍵盤 → 繼續；按「上一步」或 ← 返回。",
-          "按「完成」「結束」或 Esc 離開導覽後，會自動回到使用說明剛才閱讀的章節與位置，可以接著往下看。",
+          "從「？」開始的導覽，結束後會回到原本的頁面與分頁，可以直接接著操作。",
+          "從使用說明開始的導覽，結束後會回到剛才閱讀的章節與位置，可以接著往下看。",
           "看完想直接操作，請按章節上方的「前往此功能」。",
           "您的帳號沒有開放的功能會自動略過。",
         ],
@@ -108,8 +110,8 @@ export const HELP_CHAPTERS: HelpChapter[] = [
       },
       {
         target: ".topbar-help",
-        title: "使用說明",
-        text: "不確定怎麼操作時，按這裡會直接打開目前頁面的說明。",
+        title: "本頁導覽",
+        text: "不確定怎麼操作時，在任何頁面按這裡，就會像現在這樣逐一介紹這一頁的功能。",
       },
       {
         target: ".sidebar-user",
@@ -226,7 +228,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         heading: "視窗內容",
         bullets: [
           "即時讀值與狀態，警報時會說明超出上限或低於下限。",
-          "歷史統計：歷史最低（MIN）、平均（AVG）、最高（MAX）。",
+          "區間統計：資料區間內的最低（MIN）、平均（AVG）、最高（MAX），區間可在「設定 → 資料設定 → 資料區間」調整。",
           "警報範圍：顯示目前使用「預設值」或「個別設定」。",
           "右上角下載按鈕：匯出這個監測點的解除警報紀錄。",
         ],
@@ -255,8 +257,8 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         view: "overview",
         openSensor: true,
         target: ".sensor-stats",
-        title: "歷史統計",
-        text: "歷史最低、平均與最高值。",
+        title: "區間統計",
+        text: "資料區間內（預設最近 15 分鐘）的最低、平均與最高值。",
         permission: "sensor.stats",
       },
       {
@@ -571,6 +573,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         bullets: [
           "資料模式：MOCK 模擬資料、模擬多態（溫度／濕度）、LIVE 正式 API、正式 API 多態（API v1）。",
           "更新頻率：背景自動更新 10／30／60 秒。",
+          "資料區間：卡片上的最低、平均、最高值要統計最近多久的讀值，可選每 1 分鐘、5 分鐘、15 分鐘或每小時，預設每 15 分鐘。",
           "API 資料端點與 EC62 API Token：連線現場設備的位址與驗證碼。",
           "API v1 網址與帳密：使用正式 API 多態時填寫，密碼加密存在本機。",
           "報表保留天數：超過天數的舊資料會自動清除。",
@@ -700,6 +703,13 @@ export const HELP_CHAPTERS: HelpChapter[] = [
 /** Newest first. */
 export const HELP_CHANGELOG: HelpChange[] = [
   {
+    date: "2026-11-30",
+    items: [
+      "資料設定新增「資料區間」：卡片的最低、平均、最高值改為統計最近 1、5、15 分鐘或 1 小時，長時間運作後刷新也不會變慢。",
+      "右上角「？」改為直接在目前頁面導覽本頁功能，結束後回到原本的頁面與分頁；完整手冊請由左側「使用說明」開啟。",
+    ],
+  },
+  {
     date: "2026-11-27",
     items: [
       "新增「使用說明」選單：操作手冊、互動導覽與常見問題。",
@@ -720,7 +730,7 @@ export const HELP_CHANGELOG: HelpChange[] = [
   },
 ];
 
-/** Chapter opened by the「？」button on each page. */
+/** Chapter whose tour the「？」button runs on each page. */
 export const HELP_CHAPTER_FOR_VIEW: Partial<Record<ViewKey, string>> = {
   overview: "overview",
   trends: "trends",

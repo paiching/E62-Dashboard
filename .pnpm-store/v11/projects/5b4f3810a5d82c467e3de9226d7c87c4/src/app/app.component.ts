@@ -104,6 +104,7 @@ import { RoleManagerComponent } from "./role-manager.component";
 import { HelpCenterComponent } from "./help-center.component";
 import { HelpTourComponent } from "./help-tour.component";
 import {
+  HELP_CHAPTERS,
   HELP_CHAPTER_FOR_VIEW,
   HelpChapter,
   HelpTourStep,
@@ -181,8 +182,20 @@ export class AppComponent implements OnInit, OnDestroy {
   helpTourTitle = "";
   /** Sensor dialog opened by the tour, closed again when the tour moves on. */
   private helpTourSensor = false;
-  /** Where the manual was when a tour started, so ending the tour returns there. */
-  private helpTourReturn: { chapter: string; scroll: number } | null = null;
+  /**
+   * Where the tour started, so ending it returns there: the manual chapter,
+   * or the page (and its tab) whose「？」button started it.
+   */
+  private helpTourReturn:
+    | { kind: "manual"; chapter: string; scroll: number }
+    | {
+        kind: "page";
+        view: ViewKey;
+        settingsTab: SettingsTab;
+        permissionTab: PermissionTab;
+        scroll: number;
+      }
+    | null = null;
   readonly pageSizes = [25, 50, 100];
   readonly pointOptions = [30, 60, 120, 300, 500];
   readonly seriesColors = [
@@ -311,6 +324,21 @@ export class AppComponent implements OnInit, OnDestroy {
   channels = createMockChannels();
   lastUpdated = new Date();
   readonly refreshOptions = [10, 30, 60];
+  readonly statsWindowOptions = [
+    { minutes: 1, label: "每1分鐘 (平均值)" },
+    { minutes: 5, label: "每5分鐘 (平均值)" },
+    { minutes: 15, label: "每15分鐘 (平均值)" },
+    { minutes: 60, label: "每小時 (平均值)" },
+  ];
+
+  /** Prefix for card MIN/AVG/MAX labels, e.g. "15分鐘" or "1小時". */
+  get statsWindowLabel(): string {
+    const minutes = Number(this.appSettings["report.stats_window_minutes"]);
+    if (minutes === 60) return "1小時";
+    return this.statsWindowOptions.some((option) => option.minutes === minutes)
+      ? `${minutes}分鐘`
+      : "15分鐘";
+  }
   pollIntervalMs = 60000;
   soundEnabled = true;
   soundIntervalSeconds = 3;
@@ -622,22 +650,41 @@ export class AppComponent implements OnInit, OnDestroy {
     this.helpChapter = HELP_CHAPTER_FOR_VIEW[from] ?? "start";
     this.navigate("help");
   }
+  /**
+   * The「？」button: guides through the current page in place. Falls back to
+   * the manual chapter when this account has no tour steps on the page.
+   */
+  startPageTour(): void {
+    const id = HELP_CHAPTER_FOR_VIEW[this.view] ?? "start";
+    const chapter = HELP_CHAPTERS.find((item) => item.id === id);
+    if (!chapter || !this.startHelpTour(chapter, false)) this.openHelp();
+  }
   get helpViews(): ViewKey[] {
     return this.navItems.map((item) => item.key);
   }
   get helpNoAccess(): boolean {
     return !this.navItems.some((item) => item.key !== "help");
   }
-  startHelpTour(chapter: HelpChapter): void {
+  /** Returns false when the account can see none of the chapter's steps. */
+  startHelpTour(chapter: HelpChapter, fromManual = true): boolean {
     const steps = (chapter.tour ?? []).filter(
       (step) =>
         (!step.permission || this.can(step.permission)) &&
         (!step.view || this.canView(step.view)),
     );
-    if (!steps.length) return;
+    if (!steps.length) return false;
     this.helpTourTitle = `${chapter.title}導覽`;
-    this.helpTourReturn = { chapter: chapter.id, scroll: window.scrollY };
+    this.helpTourReturn = fromManual
+      ? { kind: "manual", chapter: chapter.id, scroll: window.scrollY }
+      : {
+          kind: "page",
+          view: this.view,
+          settingsTab: this.settingsTab,
+          permissionTab: this.permissionTab,
+          scroll: window.scrollY,
+        };
     this.helpTourSteps = steps;
+    return true;
   }
   /** Shows the page, tab or dialog a tour step points at. */
   prepareHelpStep(step: HelpTourStep): void {
@@ -659,7 +706,7 @@ export class AppComponent implements OnInit, OnDestroy {
       }
     }
   }
-  /** Closes the tour and goes back to the chapter and spot it started from. */
+  /** Closes the tour and goes back to the chapter or page it started from. */
   endHelpTour(): void {
     this.helpTourSteps = [];
     if (this.helpTourSensor) this.selectedSensor = null;
@@ -667,9 +714,16 @@ export class AppComponent implements OnInit, OnDestroy {
     const back = this.helpTourReturn;
     this.helpTourReturn = null;
     if (!back || !this.session) return;
-    this.helpChapter = back.chapter;
-    this.navigate("help");
-    // Wait for the manual to render before restoring the reading position.
+    if (back.kind === "manual") {
+      this.helpChapter = back.chapter;
+      if (this.view !== "help") this.navigate("help");
+    } else {
+      if (this.view !== back.view) this.navigate(back.view);
+      this.selectSettingsTab(back.settingsTab);
+      if (this.permissionTab !== back.permissionTab)
+        this.selectPermissionTab(back.permissionTab);
+    }
+    // Wait for the page to render before restoring the scroll position.
     setTimeout(() => window.scrollTo({ top: back.scroll }));
   }
   selectPermissionTab(tab: PermissionTab): void {
@@ -3108,6 +3162,8 @@ export class AppComponent implements OnInit, OnDestroy {
         this.appSettings = settings;
         this.applyDatabaseSettings();
         this.settingsMessage = "設定已儲存";
+        // Recompute the card MIN/AVG/MAX now instead of at the next sync.
+        if (key === "report.stats_window_minutes") void this.refreshData(false);
         return true;
       }
     } catch (error) {
