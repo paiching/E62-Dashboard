@@ -323,7 +323,8 @@ export class AppComponent implements OnInit, OnDestroy {
   clock = new Date();
   channels = createMockChannels();
   lastUpdated = new Date();
-  readonly refreshOptions = [10, 30, 60];
+  /** Automatic refresh runs every 60 seconds; the dashboard counts down. */
+  readonly refreshOptions = [60];
   readonly statsWindowOptions = [
     { minutes: 1, label: "每1分鐘 (平均值)" },
     { minutes: 5, label: "每5分鐘 (平均值)" },
@@ -366,13 +367,13 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly alarmTracker = new AlarmTracker();
   private alertAudio?: AudioContext;
   private refreshing = false;
-  private dataTimer = window.setInterval(
-    () => this.refreshData(),
-    this.pollIntervalMs,
-  );
+  /** When the countdown reaches zero; restarts after every refresh. */
+  nextRefreshAt = Date.now() + this.pollIntervalMs;
   private clockTimer = window.setInterval(() => {
     this.clock = new Date();
     this.expireAlarmReleases();
+    if (!this.refreshing && this.clock.getTime() >= this.nextRefreshAt)
+      void this.refreshData();
   }, 1000);
 
   overviewFilter: "all" | SensorState = "all";
@@ -382,7 +383,6 @@ export class AppComponent implements OnInit, OnDestroy {
   overviewPage = 0;
   displayMode: "compact" | "detailed" | "fullscreen" = "compact";
   refreshDialogOpen = false;
-  pendingRefreshSeconds = 60;
   selectedSensor: SensorChannel | null = null;
   editLow: number | null = 0;
   editHigh: number | null = 0;
@@ -495,7 +495,6 @@ export class AppComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.stopAlarmSound();
-    window.clearInterval(this.dataTimer);
     window.clearInterval(this.clockTimer);
     window.clearInterval(this.databaseTimer);
     if (this.alertAudio) void this.alertAudio.close().catch(() => {});
@@ -916,6 +915,8 @@ export class AppComponent implements OnInit, OnDestroy {
         void this.emitAlarm("資料同步失敗，請檢查設備 API、網路及資料庫連線。");
     } finally {
       this.refreshing = false;
+      // Counted from the end of a refresh, so a slow API never piles up calls.
+      this.nextRefreshAt = Date.now() + this.pollIntervalMs;
     }
     this.lastUpdated = new Date();
     if (this.selectedSensor)
@@ -1035,11 +1036,6 @@ export class AppComponent implements OnInit, OnDestroy {
       this.brandTitlesDraft = { ...titles };
     this.brandTitles = titles;
     document.title = titles.title;
-    window.clearInterval(this.dataTimer);
-    this.dataTimer = window.setInterval(
-      () => void this.refreshData(),
-      this.pollIntervalMs,
-    );
     this.syncAlarmSound();
   }
 
@@ -1166,10 +1162,6 @@ export class AppComponent implements OnInit, OnDestroy {
   }
   get dataRefreshing(): boolean {
     return this.refreshing;
-  }
-  async refreshOverview(): Promise<void> {
-    this.selectOverviewFilter("all");
-    await this.refreshData(false);
   }
   showAlarms(filter: AlarmFilter): void {
     this.alarmFilter = filter;
@@ -1971,29 +1963,16 @@ export class AppComponent implements OnInit, OnDestroy {
     if (document.fullscreenElement) await document.exitFullscreen();
     this.displayMode = mode;
   }
-  async applyRefreshRate(): Promise<void> {
-    if (
-      !this.refreshOptions.includes(this.pendingRefreshSeconds) ||
-      !this.can("dashboard.summary.refresh.edit")
-    )
-      return;
-    if (
-      this.db.available &&
-      this.can("settings.data.poll-interval.edit")
-    ) {
-      if (
-        !(await this.saveDatabaseSetting(
-          "api.poll_interval_ms",
-          this.pendingRefreshSeconds * 1000,
-        ))
-      )
-        return;
-    } else {
-      this.appSettings["api.poll_interval_ms"] =
-        this.pendingRefreshSeconds * 1000;
-      this.applyDatabaseSettings();
-    }
-    this.refreshDialogOpen = false;
+  /** Whole seconds until the next automatic refresh. */
+  get refreshCountdown(): number {
+    return Math.max(
+      0,
+      Math.ceil((this.nextRefreshAt - this.clock.getTime()) / 1000),
+    );
+  }
+  /** 0 to 1: how much of the wait until the next refresh has passed. */
+  get refreshProgress(): number {
+    return 1 - this.refreshCountdown / (this.pollIntervalMs / 1000);
   }
 
   get alarms(): SensorChannel[] {

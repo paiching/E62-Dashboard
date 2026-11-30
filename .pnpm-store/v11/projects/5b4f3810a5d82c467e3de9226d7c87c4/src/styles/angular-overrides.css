@@ -1304,3 +1304,60 @@ button {
 .sensor-name-reset:hover {
   text-decoration: underline;
 }
+.refresh-countdown-ring {
+  --progress: 0;
+  background: conic-gradient(
+      var(--blue) calc(var(--progress) * 360deg),
+      #dce8f4 0
+    ) !important;
+  position: relative;
+}
+.refresh-countdown-ring::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 7px;
+  background: #e5eff9;
+}
+.refresh-countdown-ring .mat-icon {
+  position: relative;
+}
+.refresh-countdown-card b {
+  font-variant-numeric: tabular-nums;
+}
+.refresh-countdown-panel {
+  --progress: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 22px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: linear-gradient(
+      90deg,
+      #e5eff9 calc(var(--progress) * 100%),
+      #f7fafc 0
+    );
+  color: var(--blue);
+}
+.refresh-countdown-panel b {
+  font-size: calc(40px * var(--font-scale));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.refresh-countdown-panel span {
+  color: var(--muted);
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 800;
+}
+.fixed-interval {
+  display: inline-block;
+  margin: 10px 0 4px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #e5eff9;
+  color: var(--blue);
+  font-size: calc(14px * var(--font-scale));
+}

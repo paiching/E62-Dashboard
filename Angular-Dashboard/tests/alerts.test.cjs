@@ -130,7 +130,7 @@ test("defaults, saved switches, fast-interval migration and menu move", () => {
     notificationsEnabled: true,
     soundEnabled: true,
   });
-  for (const interval of [1000, 3000, 5000, NaN, "60000"])
+  for (const interval of [1000, 3000, 5000, 10000, 30000, NaN, "60000"])
     assert.throws(() =>
       db.saveSetting(admin.token, "api.poll_interval_ms", interval),
     );
@@ -163,8 +163,15 @@ test("defaults, saved switches, fast-interval migration and menu move", () => {
     login.menus.some((menu) => menu.key === "settings"),
     true,
   );
-  db.saveSetting(admin.token, "api.poll_interval_ms", 30000);
-  assert.equal(db.settingsObject()["api.poll_interval_ms"], 30000);
+  db.saveSetting(admin.token, "api.poll_interval_ms", 60000);
+  assert.equal(db.settingsObject()["api.poll_interval_ms"], 60000);
+  // Earlier 10 and 30 second choices move to the fixed 60 seconds.
+  inspector.exec(
+    "UPDATE app_settings SET value_json='30000' WHERE key='api.poll_interval_ms'",
+  );
+  db.initializeDatabase(directory);
+  assert.equal(db.settingsObject()["api.poll_interval_ms"], 60000);
+  admin = db.login("admin", "SGS@1234").session;
   const guest = db.login("guest", "").session;
   assert.throws(() => db.getAlertSettings(guest.token, true), /權限不足/);
   assert.throws(
@@ -297,7 +304,7 @@ test("tests and switches are in settings; only 10/30/60 second options remain", 
     "utf8",
   );
   assert.doesNotMatch(template, /view==='account'|\[1,3,5,10,30,60\]/);
-  assert.match(componentText, /refreshOptions = \[10, 30, 60\]/);
+  assert.match(componentText, /refreshOptions = \[60\]/);
   assert.match(componentText, /pollIntervalMs = 60000/);
   const settings = template
     .split("<ng-container *ngIf=\"view==='settings'\">")[1]
@@ -320,12 +327,6 @@ test("overview summary cards filter the sensor grid without navigating away", ()
   assert.match(summary, /selectOverviewFilter\('alarm'\)/);
   assert.match(summary, /selectOverviewFilter\('error'\)/);
   assert.doesNotMatch(summary, /navigate\(|showAlarms\(/);
-  assert.match(
-    template,
-    /<select \[\(ngModel\)\]="overviewFilter"[\s\S]*?refreshOverview\(\)/,
-  );
-  assert.match(
-    componentText,
-    /async refreshOverview\(\)[\s\S]*?selectOverviewFilter\('all'\);[\s\S]*?await this\.refreshData\(false\)/,
-  );
+  // Data refreshes on the 60-second countdown only; no manual refresh.
+  assert.doesNotMatch(template, /refreshOverview\(\)|refreshNow\(\)/);
 });

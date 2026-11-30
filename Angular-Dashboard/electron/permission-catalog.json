@@ -3,9 +3,7 @@
     { "code": "dashboard.summary.normal", "label": "正常數量", "type": "card", "roles": ["operator", "guest"] },
     { "code": "dashboard.summary.alarm", "label": "警報數量", "type": "card", "roles": ["operator", "guest"] },
     { "code": "dashboard.summary.error", "label": "Sensor 異常數量", "type": "card", "roles": ["operator", "guest"] },
-    { "code": "dashboard.summary.refresh", "label": "刷新頻率", "type": "card", "roles": ["operator", "guest"], "children": [
-      { "code": "dashboard.summary.refresh.edit", "label": "變更頻率", "type": "action", "roles": ["operator", "guest"] }
-    ] },
+    { "code": "dashboard.summary.refresh", "label": "自動更新倒數", "type": "card", "roles": ["operator", "guest"] },
     { "code": "dashboard.status-bar", "label": "頂部警報狀態列", "type": "card", "roles": ["operator", "guest"] },
     { "code": "dashboard.toolbar", "label": "搜尋與篩選列", "type": "card", "roles": ["operator", "guest"] },
     { "code": "dashboard.sensors", "label": "感應器卡片", "type": "card", "roles": ["operator", "guest"] }

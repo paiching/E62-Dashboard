@@ -254,16 +254,22 @@
           </button>
           <button
             *ngIf="can('dashboard.summary.refresh')"
-            class="summary-card summary-card-button blue"
-            (click)="
-              pendingRefreshSeconds = pollIntervalMs / 1000;
-              refreshDialogOpen = true
+            class="summary-card summary-card-button blue refresh-countdown-card"
+            (click)="refreshDialogOpen = true"
+            [attr.aria-label]="
+              dataRefreshing
+                ? '正在更新資料'
+                : refreshCountdown + ' 秒後自動更新資料'
             "
-            [disabled]="!can('dashboard.summary.refresh.edit')"
           >
-            <span><mat-icon>refresh</mat-icon></span>
+            <span
+              class="refresh-countdown-ring"
+              [style.--progress]="refreshProgress"
+              ><mat-icon [class.spin]="dataRefreshing">refresh</mat-icon></span
+            >
             <div>
-              <b>{{ pollIntervalMs / 1000 }} 秒</b><small>刷新頻率</small>
+              <b>{{ dataRefreshing ? "更新中" : refreshCountdown + " 秒" }}</b
+              ><small>每 {{ pollIntervalMs / 1000 }} 秒自動更新</small>
             </div>
           </button>
         </section>
@@ -305,16 +311,8 @@
               <option value="all">全部狀態</option>
               <option value="ok">正常</option>
               <option value="alarm">警報</option>
-              <option value="error">異常</option></select
-            ><button
-              type="button"
-              class="filter-reset overview-refresh-button"
-              (click)="refreshOverview()"
-              [disabled]="dataRefreshing"
-            >
-              <mat-icon [class.spin]="dataRefreshing">refresh</mat-icon
-              >{{ dataRefreshing ? "刷新中…" : "刷新" }}
-            </button>
+              <option value="error">異常</option>
+            </select>
           </div>
         </section>
         <section
@@ -1444,28 +1442,9 @@
                   [disabled]="!can('settings.data.poll-interval.edit')"
                 >
                   <h3>更新頻率</h3>
-                  <p>Dashboard 背景同步與寫入間隔。</p>
-                  <select
-                    [(ngModel)]="appSettings['api.poll_interval_ms']"
-                    aria-label="更新頻率"
-                  >
-                    <option
-                      *ngFor="let seconds of refreshOptions"
-                      [ngValue]="seconds * 1000"
-                    >
-                      {{ seconds }} 秒
-                    </option></select
-                  ><button
-                    class="secondary-button"
-                    (click)="
-                      saveDatabaseSetting(
-                        'api.poll_interval_ms',
-                        appSettings['api.poll_interval_ms']
-                      )
-                    "
-                  >
-                    儲存頻率
-                  </button>
+                  <p>固定每 60 秒背景同步並寫入資料庫。</p>
+                  <b class="fixed-interval">每 60 秒</b>
+                  <p>儀錶板「自動更新」卡片會顯示倒數秒數。</p>
                 </fieldset>
               </div>
             </article>
@@ -2679,7 +2658,7 @@
     <header>
       <div>
         <mat-icon>refresh</mat-icon>
-        <h2>設定刷新頻率</h2>
+        <h2>自動更新</h2>
       </div>
       <button
         class="icon-button"
@@ -2689,21 +2668,22 @@
         <mat-icon>close</mat-icon>
       </button>
     </header>
-    <p>Dashboard 將依照選擇的間隔，自動更新 Sensor 資料。</p>
-    <div class="refresh-rate-options">
-      <button
-        *ngFor="let option of refreshOptions"
-        [class.active]="pendingRefreshSeconds === option"
-        (click)="pendingRefreshSeconds = option"
-      >
-        {{ option }}<span>秒</span>
-      </button>
+    <p>
+      儀錶板每 {{ pollIntervalMs / 1000 }} 秒自動更新 Sensor
+      資料，倒數到 0 時取得最新數值。
+    </p>
+    <div
+      class="refresh-countdown-panel"
+      role="timer"
+      aria-live="off"
+      [style.--progress]="refreshProgress"
+    >
+      <b>{{ dataRefreshing ? "更新中…" : refreshCountdown }}</b
+      ><span *ngIf="!dataRefreshing">秒後更新</span>
     </div>
     <footer>
       <button class="secondary-button" (click)="refreshDialogOpen = false">
-        取消</button
-      ><button class="primary-button" (click)="applyRefreshRate()">
-        套用設定
+        關閉
       </button>
     </footer>
   </section>

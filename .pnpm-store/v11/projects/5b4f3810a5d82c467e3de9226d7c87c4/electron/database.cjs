@@ -300,7 +300,7 @@ function seedDatabase() {
   }
   database
     .prepare(
-      "UPDATE app_settings SET value_json='60000',updated_at=CURRENT_TIMESTAMP WHERE key='api.poll_interval_ms' AND value_json NOT IN ('10000','30000','60000')",
+      "UPDATE app_settings SET value_json='60000',updated_at=CURRENT_TIMESTAMP WHERE key='api.poll_interval_ms' AND value_json<>'60000'",
     )
     .run();
   database
@@ -342,6 +342,12 @@ function seedDatabase() {
   describePermissions(CATALOG, []);
   // Replaced by the test action of each notification card.
   database.prepare("DELETE FROM permissions WHERE code='tests.run'").run();
+  // Refresh is automatic only; role grants for it go with the permission.
+  database
+    .prepare(
+      "DELETE FROM permissions WHERE code='dashboard.summary.refresh.edit'",
+    )
+    .run();
   // Defaults apply once, when a role or permission first appears, so that a
   // box unchecked in the role editor stays unchecked after a restart.
   for (const role of [ADMINISTRATOR, "operator", "guest"])
@@ -709,8 +715,8 @@ function saveSetting(token, key, value) {
   if (key === "data.mode" && !DATA_MODES.includes(value))
     throw new Error("不支援的資料模式");
   if (key === "api.v1_url") value = normalizeApiV1Url(value);
-  if (key === "api.poll_interval_ms" && ![10000, 30000, 60000].includes(value))
-    throw new Error("刷新頻率僅支援 10、30、60 秒");
+  if (key === "api.poll_interval_ms" && value !== 60000)
+    throw new Error("更新頻率固定為 60 秒");
   if (
     key === "report.stats_window_minutes" &&
     !STATS_WINDOW_MINUTES.includes(value)
