@@ -83,6 +83,34 @@ export interface AuditResult {
   offset: number;
   categories?: string[];
 }
+export interface TrendFilter {
+  ids: string[];
+  /** ISO timestamps. */
+  from: string;
+  to: string;
+}
+export interface TrendPoint {
+  time: string;
+  value: number | null;
+  state: "ok" | "alarm" | "error";
+  reason: string | null;
+  low?: number | null;
+  high?: number | null;
+}
+export interface TrendSeries {
+  id: string;
+  name: string;
+  /** Readings in the range before thinning out for the chart. */
+  total: number;
+  alarmCount: number;
+  errorCount: number;
+  points: TrendPoint[];
+}
+export interface TrendResult {
+  from: string;
+  to: string;
+  channels: TrendSeries[];
+}
 /** The channel secret itself never leaves the main process. */
 export interface LineSettings {
   enabled: boolean;
@@ -217,6 +245,7 @@ interface C62DatabaseBridge {
     filter: ReportFilter,
   ): Promise<{ canceled: boolean; filePath?: string; rowCount?: number }>;
   queryAuditLog?(token: string, filter: AuditFilter): Promise<AuditResult>;
+  queryTrendHistory?(token: string, filter: TrendFilter): Promise<TrendResult>;
   exportAuditLog?(
     token: string,
     filter: AuditFilter,
@@ -331,6 +360,11 @@ export class DatabaseService {
   }
   exportReport(token: string, filter: ReportFilter) {
     return window.c62Db?.exportReport(token, filter);
+  }
+  queryTrendHistory(token: string, filter: TrendFilter) {
+    if (!window.c62Db?.queryTrendHistory)
+      throw new Error("桌面連線模組版本過舊，請重新啟動桌面程式");
+    return window.c62Db.queryTrendHistory(token, filter);
   }
   queryAuditLog(token: string, filter: AuditFilter) {
     if (!window.c62Db?.queryAuditLog)

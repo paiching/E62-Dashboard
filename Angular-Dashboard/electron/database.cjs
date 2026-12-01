@@ -366,7 +366,7 @@ function seedDatabase() {
     ["overview", "儀錶板", "speed", "overview", 10, "dashboard.view"],
     ["trends", "趨勢圖", "trending_up", "trends", 20, "trends.view"],
     ["channels", "報表資料", "table_view", "channels", 30, "reports.view"],
-    ["alarms", "警報中心", "notifications_active", "alarms", 40, "alarms.view"],
+    ["alarms", "警報紀錄", "notifications_active", "alarms", 40, "alarms.view"],
     [
       "permissions",
       "帳號權限",
@@ -872,22 +872,38 @@ const AUDIT_HIDDEN_VALUES = new Set([
   "ui.card_layouts",
   ...Object.keys(IMAGE_SETTINGS),
 ]);
-function auditSetting(session, key, value) {
-  const label =
+function auditValue(value) {
+  if (value === undefined || value === null || value === "") return "（空白）";
+  if (typeof value === "boolean") return value ? "開啟" : "關閉";
+  return typeof value === "string" ? value : json(value);
+}
+function settingLabel(key) {
+  return (
     database
       .prepare("SELECT description FROM app_settings WHERE key=?")
-      .get(key)?.description || key;
+      .get(String(key))?.description || String(key ?? "")
+  );
+}
+/** `previousJson` is the stored value_json before the change. */
+function auditSetting(session, key, value, previousJson) {
   let detail = "";
   if (Object.hasOwn(IMAGE_SETTINGS, key))
     detail = value ? "已更新圖片" : "已恢復預設圖片";
   else if (key === "api.auth_token" || key === API_V1_CREDENTIALS_KEY)
     detail = "已更新（內容不記錄）";
-  else if (!AUDIT_HIDDEN_VALUES.has(key))
-    detail = `新值：${typeof value === "boolean" ? (value ? "開啟" : "關閉") : typeof value === "string" ? value : json(value)}`;
-  recordAudit(session, "設定", "修改設定", label, detail);
+  else if (key === "ui.card_layouts") detail = "已調整卡片排列";
+  else if (!AUDIT_HIDDEN_VALUES.has(key)) {
+    const before = auditValue(parseJson(previousJson, undefined)),
+      after = auditValue(value);
+    detail = before === after ? `${after}（未變更）` : `${before} → ${after}`;
+  }
+  recordAudit(session, "設定", "修改設定", settingLabel(key), detail);
 }
 function saveSetting(token, key, value) {
   const session = requireSession(token, settingPermission(key));
+  const previousJson = database
+    .prepare("SELECT value_json FROM app_settings WHERE key=?")
+    .get(String(key))?.value_json;
   if (
     key === "alarms.default_limits" ||
     key === "alarms.type_default_limits"
@@ -910,7 +926,7 @@ function saveSetting(token, key, value) {
       database.exec("ROLLBACK");
       throw error;
     }
-    auditSetting(session, key, stored);
+    auditSetting(session, key, stored, previousJson);
     return visibleSettings(session);
   }
   if (key === "alarms.release_reasons") {
@@ -975,7 +991,7 @@ function saveSetting(token, key, value) {
       "UPDATE app_settings SET value_json=?,updated_at=CURRENT_TIMESTAMP WHERE key=?",
     )
     .run(json(value), key);
-  auditSetting(session, key, value);
+  auditSetting(session, key, value, previousJson);
   return visibleSettings(session);
 }
 // Keep in sync with FONT_SIZE_AREAS in src/app/font-size.ts.
@@ -1096,7 +1112,7 @@ function alarmLatchesObject() {
 // The screen may show a newer reading than the stored one (manual refresh does
 // not persist), so it reports the alarms it kept after a limit change.
 function saveAlarmLatches(token, latches) {
-  requireSession(token, [
+  const session = requireSession(token, [
     "sensor.limits.edit",
     settingPermission("alarms.default_limits"),
   ]);
@@ -1104,8 +1120,18 @@ function saveAlarmLatches(token, latches) {
     "INSERT OR IGNORE INTO alarm_latches(channel_id,alarm_reason,latched_at) SELECT channel_id,?,? FROM sensor_channels WHERE channel_id=?",
   );
   const now = new Date().toISOString();
+  const kept = [];
   for (const [id, reason] of Object.entries(latches ?? {}))
-    insert.run(String(reason || "警報").slice(0, 200), now, id);
+    if (insert.run(String(reason || "警報").slice(0, 200), now, id).changes)
+      kept.push(channelLabel(id));
+  if (kept.length)
+    recordAudit(
+      session,
+      "警報",
+      "保留警報",
+      kept.join("、"),
+      "修改上下限後讀值回到範圍內，警報保留至填寫理由解除",
+    );
   return alarmLatchesObject();
 }
 function alarmRecordCounts() {
@@ -1438,6 +1464,9 @@ function saveChannelLimits(token, channelId, limits) {
   )
     throw new Error("通道不存在，請先刷新資料");
   if (limits !== null) validateLimits(limits);
+  const previous = database
+    .prepare("SELECT low,high FROM channel_limits WHERE channel_id=?")
+    .get(id);
   database.exec("BEGIN IMMEDIATE");
   try {
     if (limits === null)
@@ -1459,9 +1488,7 @@ function saveChannelLimits(token, channelId, limits) {
     "感應器",
     "修改警報上下限",
     channelLabel(id),
-    limits === null
-      ? "恢復使用預設上下限"
-      : `下限 ${limits.low}、上限 ${limits.high}`,
+    `${previous ? `下限 ${previous.low}、上限 ${previous.high}` : "預設上下限"} → ${limits === null ? "預設上下限" : `下限 ${limits.low}、上限 ${limits.high}`}`,
   );
   return channelLimitsObject();
 }
@@ -1936,6 +1963,90 @@ function queryReport(token, filter = {}) {
     });
   return { rows, total, limit, offset };
 }
+const TREND_MAX_CHANNELS = 8;
+const TREND_MAX_RANGE_MS = 31 * 24 * 3600_000;
+const TREND_MAX_POINTS = 600;
+/**
+ * Keeps at most `max` points, one per time bucket. A bucket that holds an
+ * abnormal reading keeps that reading, so a short alarm is never averaged away.
+ */
+function downsampleTrend(points, max) {
+  if (points.length <= max) return points;
+  const size = points.length / max,
+    kept = [];
+  for (let bucket = 0; bucket < max; bucket += 1) {
+    const slice = points.slice(Math.floor(bucket * size), Math.floor((bucket + 1) * size));
+    if (!slice.length) continue;
+    const abnormal = slice.filter((point) => point.state !== "ok");
+    kept.push(
+      abnormal.find((point) => point.state === "error") ??
+        abnormal.reduce(
+          (worst, point) =>
+            Math.abs(point.value - point.mid) > Math.abs(worst.value - worst.mid)
+              ? point
+              : worst,
+          abnormal[0] ?? slice.at(-1),
+        ),
+    );
+  }
+  return kept;
+}
+/** Readings of up to 8 channels between two times, with each point's state. */
+function queryTrendHistory(token, filter = {}) {
+  requireSession(token, "trends.chart");
+  const from = normalizeDate(filter.from),
+    to = normalizeDate(filter.to);
+  if (!from || !to) throw new Error("請選擇開始與結束時間");
+  if (from > to) throw new Error("開始時間不可晚於結束時間");
+  if (Date.parse(to) - Date.parse(from) > TREND_MAX_RANGE_MS)
+    throw new Error("查詢區間最長 31 天，請縮短時間範圍");
+  const ids = [...new Set((Array.isArray(filter.ids) ? filter.ids : []).map(String))]
+    .filter(Boolean)
+    .slice(0, TREND_MAX_CHANNELS);
+  if (!ids.length) throw new Error("請至少選擇一個通道");
+  const statement = database.prepare(
+    "SELECT recorded_at AS time,pv,state,alarm_low,alarm_high,raw_json FROM sensor_readings WHERE channel_id=? AND recorded_at>=? AND recorded_at<=? ORDER BY recorded_at,id",
+  );
+  const names = channelNamesObject();
+  const channels = ids.map((id) => {
+    const rows = statement.all(id, from, to);
+    const total = rows.length;
+    const points = rows.map((row) => {
+      const raw = parseJson(row.raw_json, {}),
+        state = ["ok", "alarm", "error"].includes(row.state) ? row.state : "ok";
+      return {
+        time: row.time,
+        value: row.pv,
+        state,
+        reason:
+          state === "ok"
+            ? null
+            : channelReason({ ...raw, pv: row.pv, web_lo: row.alarm_low, web_hi: row.alarm_high }) ||
+              (state === "error" ? "Sensor 異常" : "警報"),
+        mid:
+          Number.isFinite(row.alarm_low) && Number.isFinite(row.alarm_high)
+            ? (row.alarm_low + row.alarm_high) / 2
+            : 0,
+        low: row.alarm_low,
+        high: row.alarm_high,
+      };
+    });
+    const sampled = downsampleTrend(points, TREND_MAX_POINTS).map(
+      ({ mid, ...point }) => point,
+    );
+    return {
+      id,
+      name: names[id] ?? safeLabel(() =>
+        database.prepare("SELECT name FROM sensor_channels WHERE channel_id=?").get(id)?.name,
+      ) ?? "",
+      total,
+      alarmCount: points.filter((point) => point.state === "alarm").length,
+      errorCount: points.filter((point) => point.state === "error").length,
+      points: sampled,
+    };
+  });
+  return { from, to, channels };
+}
 function csvCell(value) {
   const text = value == null ? "" : String(value);
   // SQLite numeric values are safe; only text needs formula-prefix protection.
@@ -2129,7 +2240,7 @@ function saveUser(token, input) {
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error("帳號 ID 不正確");
     const target = database
       .prepare(
-        "SELECT id,username,role_id,active,channel_scope FROM users WHERE id=?",
+        "SELECT u.id,u.username,u.display_name,u.phone,u.email,u.role_id,u.active,u.channel_scope,r.display_name AS role_name FROM users u JOIN roles r ON r.id=u.role_id WHERE u.id=?",
       )
       .get(id);
     if (!target) throw new Error("帳號不存在");
@@ -2176,12 +2287,20 @@ function saveUser(token, input) {
       "編輯帳號",
       `${username}（${displayName}）`,
       [
-        `角色：${role.display_name}`,
-        active ? "啟用" : "停用",
-        input.password ? "已變更密碼" : "",
+        ["顯示名稱", target.display_name, displayName],
+        ["手機", target.phone, phone],
+        ["信箱", target.email, email],
+        ["角色", target.role_name, role.display_name],
+        ["通道範圍", target.channel_scope, scope],
+        ["狀態", target.active ? "啟用" : "停用", active ? "啟用" : "停用"],
       ]
-        .filter(Boolean)
-        .join("；"),
+        .filter(([, before, after]) => before !== after)
+        .map(
+          ([label, before, after]) =>
+            `${label}：${before || "（空白）"} → ${after || "（空白）"}`,
+        )
+        .concat(input.password ? ["已變更密碼"] : [])
+        .join("；") || "無變更",
     );
     for (const [sessionToken, session] of sessions) {
       if (session.userId !== id) continue;
@@ -2208,7 +2327,7 @@ function saveUser(token, input) {
       "帳號",
       "新增帳號",
       `${username}（${displayName}）`,
-      `角色：${role.display_name}`,
+      `角色：${role.display_name}；通道範圍：${scope}`,
     );
   }
   return listUsers(token);
@@ -2248,6 +2367,17 @@ function listRoles(token) {
       })),
     }));
 }
+const PERMISSION_LABELS = new Map();
+(function walk(nodes, trail) {
+  for (const node of nodes) {
+    const path = [...trail, node.label];
+    PERMISSION_LABELS.set(node.code, path.join("／"));
+    walk(node.children ?? [], path);
+  }
+})(CATALOG, []);
+function permissionLabel(code) {
+  return PERMISSION_LABELS.get(code) ?? code;
+}
 const ROLE_NAME_MAX_LENGTH = 30;
 const ROLE_DESCRIPTION_MAX_LENGTH = 120;
 /** Adds a role when the input has no code. Returns the code that was saved. */
@@ -2270,8 +2400,9 @@ function saveRole(token, input) {
   const permissions = normalizePermissions(input?.permissions);
   const code = editing ? String(input.code) : `role-${randomUUID()}`;
   const role = database
-    .prepare("SELECT id FROM roles WHERE code=?")
+    .prepare("SELECT id,display_name,description FROM roles WHERE code=?")
     .get(code);
+  const previousPermissions = role ? permissionsForRole(role.id) : [];
   if (editing) {
     if (!role) throw new Error("角色不存在，請重新整理");
     if (code === ADMINISTRATOR)
@@ -2316,7 +2447,28 @@ function saveRole(token, input) {
     "角色",
     editing ? "編輯角色" : "新增角色",
     displayName,
-    `權限 ${permissions.length} 項`,
+    editing
+      ? [
+          role.display_name !== displayName &&
+            `名稱：${role.display_name} → ${displayName}`,
+          role.description !== description && "已修改說明",
+          `權限 ${previousPermissions.length} → ${permissions.length} 項`,
+          permissions.filter((item) => !previousPermissions.includes(item))
+            .length &&
+            `新增：${permissions
+              .filter((item) => !previousPermissions.includes(item))
+              .map(permissionLabel)
+              .join("、")}`,
+          previousPermissions.filter((item) => !permissions.includes(item))
+            .length &&
+            `移除：${previousPermissions
+              .filter((item) => !permissions.includes(item))
+              .map(permissionLabel)
+              .join("、")}`,
+        ]
+          .filter(Boolean)
+          .join("；")
+      : `權限 ${permissions.length} 項`,
   );
   // Their permissions were read at login.
   if (editing)
@@ -2343,7 +2495,108 @@ function deleteRole(token, code) {
   return listRoles(token);
 }
 
-module.exports = {
+/** Target text for a failed call; lookups never throw. */
+function safeLabel(read) {
+  try {
+    return read() ?? "";
+  } catch {
+    return "";
+  }
+}
+const userLabel = (id) =>
+  safeLabel(() => {
+    const row = database
+      .prepare("SELECT username,display_name FROM users WHERE id=?")
+      .get(Number(id));
+    return row ? `${row.username}（${row.display_name}）` : `帳號 #${id}`;
+  });
+const roleLabel = (code) =>
+  safeLabel(
+    () =>
+      database
+        .prepare("SELECT display_name FROM roles WHERE code=?")
+        .get(String(code))?.display_name ?? String(code ?? ""),
+  );
+/**
+ * Every operation that changes something (or hands data out) is logged by
+ * the function itself when it succeeds; failures are logged here, so a
+ * refused or invalid attempt also leaves a trace. [category, action, target].
+ */
+const AUDITED_OPERATIONS = {
+  saveSetting: (token, key) => ["設定", "修改設定", safeLabel(() => settingLabel(key))],
+  saveLineSettings: () => ["設定", "修改設定", "LINE 通知"],
+  renameReleaseReason: (token, from) => ["設定", "解除理由改名", String(from ?? "")],
+  cleanupHistory: () => ["資料庫", "清理歷史資料", "SQLite 資料庫"],
+  saveChannelName: (token, id) => ["感應器", "更改感應器名稱", safeLabel(() => channelLabel(id))],
+  saveChannelLimits: (token, id) => ["感應器", "修改警報上下限", safeLabel(() => channelLabel(id))],
+  releaseAlarm: (token, id) => ["警報", "解除警報", safeLabel(() => channelLabel(id))],
+  saveAlarmLatches: () => ["警報", "保留警報", ""],
+  exportAlarmReleases: (token, id) => ["警報", "下載解除警報紀錄", safeLabel(() => channelLabel(id))],
+  exportReport: () => ["報表", "匯出報表", ""],
+  exportAuditLog: () => ["操作紀錄", "匯出操作紀錄", ""],
+  saveUser: (token, input) => [
+    "帳號",
+    input?.id != null ? "編輯帳號" : "新增帳號",
+    String(input?.username ?? ""),
+  ],
+  deleteUser: (token, id) => ["帳號", "刪除帳號", userLabel(id)],
+  saveRole: (token, input) => [
+    "角色",
+    input?.code != null ? "編輯角色" : "新增角色",
+    String(input?.displayName ?? ""),
+  ],
+  deleteRole: (token, code) => ["角色", "刪除角色", roleLabel(code)],
+};
+function auditFailure(token, describe, args, error) {
+  const session = sessions.get(token);
+  // An expired sign-in has nobody to attribute the attempt to.
+  if (!session) return;
+  const [category, action, target] = describe(...args);
+  recordAudit(session, category, action, target, error?.message ?? String(error), "failure");
+}
+function withFailureAudit(name, fn) {
+  const describe = AUDITED_OPERATIONS[name];
+  return function audited(token, ...rest) {
+    const args = [token, ...rest];
+    try {
+      const result = fn(...args);
+      if (result && typeof result.then === "function")
+        return result.catch((error) => {
+          auditFailure(token, describe, args, error);
+          throw error;
+        });
+      return result;
+    } catch (error) {
+      auditFailure(token, describe, args, error);
+      throw error;
+    }
+  };
+}
+/**
+ * For main-process actions outside this module (notification tests): logs
+ * the outcome of `run`, which resolves to { sent, message }.
+ */
+async function auditAction(token, category, action, target, run) {
+  try {
+    const result = await run();
+    const session = sessions.get(token);
+    if (session)
+      recordAudit(
+        session,
+        category,
+        action,
+        target,
+        result?.message ?? "",
+        result?.sent === false ? "failure" : "success",
+      );
+    return result;
+  } catch (error) {
+    auditFailure(token, () => [category, action, target], [], error);
+    throw error;
+  }
+}
+
+const exported = {
   initializeDatabase,
   getAlertSettings,
   databaseStatus,
@@ -2372,10 +2625,12 @@ module.exports = {
   apiV1Snapshot,
   latestSnapshot,
   queryReport,
+  queryTrendHistory,
   exportReport,
   queryAuditLog,
   exportAuditLog,
   recordAudit,
+  auditAction,
   listUsers,
   saveUser,
   deleteUser,
@@ -2384,3 +2639,6 @@ module.exports = {
   deleteRole,
   visibleSettings,
 };
+for (const name of Object.keys(AUDITED_OPERATIONS))
+  exported[name] = withFailureAudit(name, exported[name]);
+module.exports = exported;

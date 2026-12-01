@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld("c62Db", {
     ipcRenderer.invoke("reports:query", { token, filter }),
   exportReport: (token, filter) =>
     ipcRenderer.invoke("reports:export", { token, filter }),
+  queryTrendHistory: (token, filter) =>
+    ipcRenderer.invoke("trends:query", { token, filter }),
   queryAuditLog: (token, filter) =>
     ipcRenderer.invoke("audit:query", { token, filter }),
   exportAuditLog: (token, filter) =>

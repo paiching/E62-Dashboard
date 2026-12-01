@@ -85,3 +85,89 @@ test("export writes a CSV report and logs the export itself", async () => {
     /沒有符合條件/,
   );
 });
+
+const latest = (token, filter) => db.queryAuditLog(token, { ...filter, limit: 1 }).rows[0];
+
+test("changes are logged with before and after values", () => {
+  const { token } = db.login("admin", "SGS@1234").session;
+  db.saveSetting(token, "alarms.sound_enabled", false);
+  assert.equal(latest(token, { category: "設定" }).detail, "開啟 → 關閉");
+  db.saveChannelLimits(token, "1", { low: 2, high: 7 });
+  assert.equal(
+    latest(token, { category: "感應器" }).detail,
+    "下限 1、上限 9 → 下限 2、上限 7",
+  );
+  db.saveChannelLimits(token, "1", null);
+  assert.equal(
+    latest(token, { category: "感應器" }).detail,
+    "下限 2、上限 7 → 預設上下限",
+  );
+
+  const users = db.saveUser(token, {
+    username: "nightshift",
+    displayName: "夜班",
+    password: "pw1234",
+    roleCode: "guest",
+    scope: "all",
+  });
+  const created = users.find((user) => user.username === "nightshift");
+  db.saveUser(token, { ...created, phone: "0912345678", roleCode: "operator" });
+  const edited = latest(token, { category: "帳號" });
+  assert.equal(edited.action, "編輯帳號");
+  assert.match(edited.detail, /手機：（空白） → 0912345678/);
+  assert.match(edited.detail, /角色：Guest → Operator/);
+  assert.doesNotMatch(edited.detail, /密碼/);
+  db.deleteUser(token, created.id);
+  assert.equal(latest(token, { category: "帳號" }).target, "nightshift（夜班）");
+
+  const { code } = db.saveRole(token, {
+    displayName: "夜班值班",
+    description: "",
+    permissions: ["dashboard.view", "dashboard.sensors"],
+  });
+  db.saveRole(token, {
+    code,
+    displayName: "夜間值班",
+    description: "",
+    permissions: ["dashboard.view", "dashboard.sensors", "audit.table"],
+  });
+  const role = latest(token, { category: "角色" });
+  assert.match(role.detail, /名稱：夜班值班 → 夜間值班/);
+  assert.match(role.detail, /新增：.*操作紀錄／操作紀錄表/);
+  db.deleteRole(token, code);
+  assert.equal(latest(token, { category: "角色" }).target, "夜間值班");
+});
+
+test("refused and invalid operations are logged as failures", () => {
+  const operator = db.login("operator1", "1234").session.token;
+  assert.throws(() => db.saveSetting(operator, "alarms.sound_enabled", true), /權限不足/);
+  assert.throws(() => db.deleteUser(operator, 1), /權限不足/);
+  const admin = db.login("admin", "SGS@1234").session.token;
+  assert.throws(() => db.saveChannelLimits(admin, "1", { low: 9, high: 1 }));
+  const failures = db.queryAuditLog(admin, { result: "failure" }).rows;
+  const setting = failures.find((row) => row.username === "operator1" && row.action === "修改設定");
+  assert.ok(setting, "operator's refused setting change is logged");
+  assert.equal(setting.detail, "權限不足");
+  assert.equal(setting.target, "異常警報聲音");
+  assert.ok(failures.some((row) => row.action === "刪除帳號" && row.target === "admin（系統管理員）"));
+  assert.ok(failures.some((row) => row.username === "admin" && row.action === "修改警報上下限"));
+  // An expired session has nobody to attribute to and is not logged.
+  const before = db.queryAuditLog(admin, {}).total;
+  assert.throws(() => db.saveSetting("no-such-token", "alarms.sound_enabled", true));
+  assert.equal(db.queryAuditLog(admin, {}).total, before);
+});
+
+test("kept alarms and notification tests are logged", async () => {
+  const { token } = db.login("admin", "SGS@1234").session;
+  db.saveAlarmLatches(token, { 1: "溫度過高" });
+  const kept = latest(token, { category: "警報" });
+  assert.equal(kept.action, "保留警報");
+  assert.match(kept.target, /^CH1/);
+  await db.auditAction(token, "設定", "測試 LINE 通知", "LINE 通知", async () => ({
+    sent: false,
+    message: "驗證失敗",
+  }));
+  const line = latest(token, { query: "測試 LINE" });
+  assert.equal(line.result, "failure");
+  assert.equal(line.detail, "驗證失敗");
+});

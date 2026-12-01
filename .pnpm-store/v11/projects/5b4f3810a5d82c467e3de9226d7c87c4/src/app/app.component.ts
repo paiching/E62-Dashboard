@@ -41,6 +41,8 @@ import {
   AuditFilter,
   AuditRow,
   LineSettings,
+  TrendPoint,
+  TrendResult,
   ReportFilter,
   ReportRow,
 } from "./database.service";
@@ -120,6 +122,69 @@ interface NavItem {
 
 type PermissionTab = "accounts" | "roles";
 type AuditRange = "today" | "7d" | "30d" | "all";
+type TrendRange = "1h" | "6h" | "24h" | "7d";
+interface TrendBounds {
+  minValue: number;
+  maxValue: number;
+  minTime: number;
+  maxTime: number;
+}
+interface TrendMarker {
+  /** Position in the chart's viewBox units. */
+  x: number;
+  y: number;
+  state: "ok" | "alarm" | "error";
+  /** Index of the line (and its colour) in the chart. */
+  series: number;
+  /** Index of the reading within that line's points. */
+  point: number;
+  channelId: string;
+  name: string;
+  unit: string;
+  time: string;
+  value: number | null;
+  reason: string;
+  low: number | null;
+  high: number | null;
+}
+/** The small chart in the detail dialog: readings around one marker. */
+interface TrendDetailChart {
+  path: string;
+  point: { x: number; y: number } | null;
+  faults: number[];
+  low: { y: number; value: number } | null;
+  high: { y: number; value: number } | null;
+  from: string;
+  to: string;
+}
+/** A run of consecutive abnormal readings of one channel. */
+interface TrendEvent {
+  id: string;
+  name: string;
+  unit: string;
+  state: "ok" | "alarm" | "error";
+  start: string;
+  end: string;
+  count: number;
+  reason: string;
+  peak: number | null;
+}
+interface TrendCache {
+  bounds: TrendBounds;
+  lines: Array<{
+    path: string;
+    markers: TrendMarker[];
+    latest: { x: number; y: number; value: number } | null;
+  }>;
+  events: TrendEvent[];
+  /** Every abnormal reading of every line, events not filtered. */
+  allEvents: TrendEvent[];
+  /** Every marker drawn, oldest first; the detail dialog steps through it. */
+  markers: TrendMarker[];
+  points: TrendPoint[][];
+  alarmPoints: number;
+  errorPoints: number;
+}
 type SettingsTab = "theme" | "data" | "database" | "alarm" | "notification";
 /** Card ids per column for each settings tab that has been rearranged. */
 type CardLayouts = Partial<Record<SettingsTab, string[][]>>;
@@ -153,7 +218,7 @@ export class AppComponent implements OnInit, OnDestroy {
     { key: "overview", label: "儀錶板", icon: "speed" },
     { key: "trends", label: "趨勢圖", icon: "trending_up" },
     { key: "channels", label: "報表資料", icon: "table_view" },
-    { key: "alarms", label: "警報中心", icon: "notifications_active" },
+    { key: "alarms", label: "警報紀錄", icon: "notifications_active" },
     { key: "permissions", label: "帳號權限", icon: "verified_user" },
     { key: "audit", label: "操作紀錄", icon: "history" },
     { key: "settings", label: "設定", icon: "settings" },
@@ -172,9 +237,9 @@ export class AppComponent implements OnInit, OnDestroy {
   };
   readonly viewTitles: Record<ViewKey, string> = {
     overview: "儀錶板",
-    trends: "即時趨勢圖",
+    trends: "趨勢圖",
     channels: "報表資料",
-    alarms: "警報中心",
+    alarms: "警報紀錄",
     permissions: "帳號權限",
     audit: "操作紀錄",
     account: "系統測試",
@@ -415,6 +480,8 @@ export class AppComponent implements OnInit, OnDestroy {
   modalFailed = false;
   @ViewChild("sensorLowInput")
   private sensorLowInput?: ElementRef<HTMLInputElement>;
+  @ViewChild("trendDetailDialog")
+  private trendDetailDialog?: ElementRef<HTMLElement>;
   modalMessage = "";
   pendingLimitChange: PendingLimitChange | null = null;
   readonly releaseReasonOther = RELEASE_REASON_OTHER;
@@ -461,7 +528,6 @@ export class AppComponent implements OnInit, OnDestroy {
   trendQuery = "";
   trendStatus: "all" | SensorState = "all";
   trendPointLimit = 120;
-  trendPaused = false;
   selectedTrendIds = this.channels.slice(0, 4).map((channel) => channel.id);
   testMessage = "";
   permissionMessage = "";
@@ -906,10 +972,21 @@ export class AppComponent implements OnInit, OnDestroy {
           this.appSettings["data.mode"] === "mock-multi"
             ? "mock-multi"
             : "mock";
-        this.channels = createMockChannels(200, mockMode).map((channel) => ({
-          ...channel,
-          history: previous.get(channel.id) ?? channel.history,
-        }));
+        // Each refresh adds its reading, so the trend keeps up to 500 points
+        // like the desktop app does (the 保留點數 choice needs them).
+        this.channels = createMockChannels(200, mockMode).map((channel) => {
+          const kept = previous.get(channel.id);
+          if (!kept) return channel;
+          return {
+            ...channel,
+            history:
+              channel.pv === null
+                ? kept
+                : [...kept, { time: channel.time, value: channel.pv }].slice(
+                    -500,
+                  ),
+          };
+        });
         if (this.session && this.db.available && persist) {
           await this.db.ingestSnapshot(
             this.session.token,
@@ -920,11 +997,6 @@ export class AppComponent implements OnInit, OnDestroy {
       }
       if (sessionToken !== this.session?.token) return;
       this.refreshLimitDisplay();
-      if (this.trendPaused)
-        this.channels = this.channels.map((channel) => ({
-          ...channel,
-          history: previous.get(channel.id) ?? channel.history,
-        }));
       this.syncError = "";
       this.alarmSnapshotReady = Boolean(this.session);
       this.syncAlarmSound();
@@ -2451,6 +2523,52 @@ export class AppComponent implements OnInit, OnDestroy {
       .map((id) => this.channels.find((channel) => channel.id === id))
       .filter((item): item is SensorChannel => Boolean(item));
   }
+  /** The 選擇通道 dropdown. */
+  trendPickerOpen = false;
+  @ViewChild("trendPickerSearch")
+  private trendPickerSearch?: ElementRef<HTMLInputElement>;
+  toggleTrendPicker(): void {
+    this.trendPickerOpen = !this.trendPickerOpen;
+    if (this.trendPickerOpen)
+      setTimeout(() => this.trendPickerSearch?.nativeElement.focus());
+  }
+  /** Names of the selected channels, as one line in the dropdown header. */
+  get trendPickerSummary(): string {
+    const names = this.selectedTrendChannels.map(
+      (channel) => `CH${channel.id} ${channel.name}`,
+    );
+    return names.length ? names.join("、") : "尚未選擇";
+  }
+  /** Channels that match the search, grouped by measurement type. */
+  get trendChannelGroups(): Array<{ label: string; channels: SensorChannel[] }> {
+    const groups = new Map<string, SensorChannel[]>();
+    for (const channel of this.trendChannels) {
+      const label = channelTypeLabel(channelType(channel));
+      groups.set(label, [...(groups.get(label) ?? []), channel]);
+    }
+    return [...groups].map(([label, channels]) => ({ label, channels }));
+  }
+  /** Alarm and fault channels first, then by number, up to 8. */
+  autoSelectTrends(): void {
+    const rank = (channel: SensorChannel) =>
+      ({ alarm: 0, error: 1, ok: 2 })[this.state(channel)];
+    this.selectedTrendIds = [...this.channels]
+      .sort((a, b) => rank(a) - rank(b))
+      .slice(0, 8)
+      .map((channel) => channel.id);
+    if (this.trendMode === "history") void this.runTrendQuery();
+  }
+  clearTrends(): void {
+    this.selectedTrendIds = [];
+    if (this.trendMode === "history") void this.runTrendQuery();
+  }
+  /** Readings the live chart can draw now; the 保留點數 cap may be higher. */
+  get trendAvailablePoints(): number {
+    return Math.max(
+      0,
+      ...this.selectedTrendChannels.map((channel) => channel.history.length),
+    );
+  }
   toggleTrend(id: string): void {
     if (this.selectedTrendIds.includes(id))
       this.selectedTrendIds = this.selectedTrendIds.filter(
@@ -2458,20 +2576,552 @@ export class AppComponent implements OnInit, OnDestroy {
       );
     else if (this.selectedTrendIds.length < 8)
       this.selectedTrendIds = [...this.selectedTrendIds, id];
+    else return;
+    // A queried range follows the channel selection.
+    if (this.trendMode === "history") void this.runTrendQuery();
   }
-  trendPolyline(channel: SensorChannel): string {
-    const bounds = this.trendBounds;
-    return channel.history
-      .slice(-this.trendPointLimit)
-      .map((point) => {
+  readonly trendRanges: ReadonlyArray<{ key: TrendRange; label: string }> = [
+    { key: "1h", label: "近 1 小時" },
+    { key: "6h", label: "近 6 小時" },
+    { key: "24h", label: "近 24 小時" },
+    { key: "7d", label: "近 7 天" },
+  ];
+  /** Live follows each refresh; history shows a queried time range. */
+  trendMode: "live" | "history" = "live";
+  trendRange: TrendRange | "custom" = "24h";
+  /** datetime-local values (local time). */
+  trendFrom = "";
+  trendTo = "";
+  trendHistory: TrendResult | null = null;
+  trendLoading = false;
+  trendMessage = "";
+  trendFailed = false;
+  /** Which abnormal points the chart marks and the event list shows. */
+  trendMarks: "all" | "alarm" | "error" | "none" = "all";
+  private trendCache: { key: unknown[]; value: TrendCache } | null = null;
+
+  setTrendMode(mode: "live" | "history"): void {
+    if (this.trendMode === mode) return;
+    this.trendMode = mode;
+    this.trendMessage = "";
+    if (mode === "history") {
+      if (!this.trendFrom) this.setTrendRange(this.trendRange === "custom" ? "24h" : this.trendRange);
+      else void this.runTrendQuery();
+    }
+  }
+  setTrendRange(range: TrendRange): void {
+    this.trendRange = range;
+    const hours = { "1h": 1, "6h": 6, "24h": 24, "7d": 168 }[range];
+    const now = new Date();
+    this.trendTo = this.toLocalInput(now);
+    this.trendFrom = this.toLocalInput(new Date(now.getTime() - hours * 3600_000));
+    void this.runTrendQuery();
+  }
+  onTrendTimeChange(): void {
+    this.trendRange = "custom";
+  }
+  async runTrendQuery(): Promise<void> {
+    if (!this.session) return;
+    const from = new Date(this.trendFrom),
+      to = new Date(this.trendTo);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+      this.trendFailed = true;
+      this.trendMessage = "請選擇開始與結束時間";
+      return;
+    }
+    to.setSeconds(59, 999);
+    if (!this.selectedTrendIds.length) {
+      this.trendHistory = null;
+      this.trendFailed = true;
+      this.trendMessage = "請至少選擇一個通道";
+      return;
+    }
+    const filter = {
+      ids: [...this.selectedTrendIds],
+      from: from.toISOString(),
+      to: to.toISOString(),
+    };
+    this.trendLoading = true;
+    this.trendMessage = "";
+    this.trendFailed = false;
+    try {
+      const result = this.db.available
+        ? await this.db.queryTrendHistory(this.session.token, filter)
+        : this.previewTrendHistory(filter);
+      if (this.trendMode !== "history") return;
+      this.trendHistory = result;
+      const points = result.channels.reduce((sum, item) => sum + item.total, 0);
+      if (!points) {
+        this.trendFailed = true;
+        this.trendMessage = "這段時間沒有讀值資料";
+      }
+    } catch (error) {
+      this.trendFailed = true;
+      this.trendMessage = error instanceof Error ? error.message : "查詢歷史資料失敗";
+    } finally {
+      this.trendLoading = false;
+    }
+  }
+  /** Browser preview has no database; it draws repeatable sample data. */
+  private previewTrendHistory(filter: {
+    ids: string[];
+    from: string;
+    to: string;
+  }): TrendResult {
+    const from = Date.parse(filter.from),
+      to = Date.parse(filter.to);
+    if (from > to) throw new Error("開始時間不可晚於結束時間");
+    if (to - from > 31 * 24 * 3600_000)
+      throw new Error("查詢區間最長 31 天，請縮短時間範圍");
+    const end = Math.min(to, Date.now());
+    const step = Math.max(10_000, Math.ceil((end - from) / 400 / 10_000) * 10_000);
+    return {
+      from: filter.from,
+      to: filter.to,
+      channels: filter.ids.map((id) => {
+        const channel = this.channels.find((item) => item.id === id);
+        const low = channel?.web_lo ?? 0,
+          high = channel?.web_hi ?? 10,
+          seed = Number(id) || 1;
+        const base = Number.isFinite(channel?.pv) ? Number(channel?.pv) : (low + high) / 2;
+        const points: TrendPoint[] = [];
+        for (let time = from; time <= end; time += step) {
+          const t = time / 600_000 + seed;
+          const spike = Math.sin(t * 0.37 + seed) > 0.985;
+          const fault = Math.sin(t * 0.21 + seed * 3) > 0.995;
+          const value = fault
+            ? null
+            : Math.round(
+                (base + Math.sin(t) * 0.6 + (spike ? (high - low) * 0.8 : 0)) * 10,
+              ) / 10;
+          const state: TrendPoint["state"] =
+            value === null ? "error" : value < low || value > high ? "alarm" : "ok";
+          points.push({
+            time: new Date(time).toISOString(),
+            value,
+            state,
+            reason:
+              state === "error"
+                ? "Sensor 異常"
+                : state === "alarm"
+                  ? value! > high
+                    ? `高於警報上限 ${channel ? this.withUnitText(high, channel) : high}`
+                    : `低於警報下限 ${channel ? this.withUnitText(low, channel) : low}`
+                  : null,
+            low,
+            high,
+          });
+        }
+        return {
+          id,
+          name: channel?.name ?? "",
+          total: points.length,
+          alarmCount: points.filter((point) => point.state === "alarm").length,
+          errorCount: points.filter((point) => point.state === "error").length,
+          points,
+        };
+      }),
+    };
+  }
+  /** Points drawn for a channel: the queried range, or the live history. */
+  private trendSeriesPoints(channel: SensorChannel): TrendPoint[] {
+    if (this.trendMode === "history")
+      return (
+        this.trendHistory?.channels.find((item) => item.id === channel.id)
+          ?.points ?? []
+      );
+    // Live history has no stored state; compare with the current limits.
+    return channel.history.slice(-this.trendPointLimit).map((point) => {
+      const outside =
+        Number.isFinite(point.value) &&
+        (point.value < channel.web_lo || point.value > channel.web_hi);
+      return {
+        time: point.time,
+        value: point.value,
+        state: outside ? "alarm" : "ok",
+        reason: outside
+          ? point.value > channel.web_hi
+            ? `高於警報上限 ${this.withUnitText(channel.web_hi, channel)}`
+            : `低於警報下限 ${this.withUnitText(channel.web_lo, channel)}`
+          : null,
+      };
+    });
+  }
+  private withUnitText(value: number, channel: SensorChannel): string {
+    const unit = this.unit(channel);
+    return unit ? `${value} ${unit}` : String(value);
+  }
+  /** Everything the chart draws, computed once per change of its inputs. */
+  private get trendData(): TrendCache {
+    const key = [
+      this.trendMode,
+      this.trendHistory,
+      this.channels,
+      this.selectedTrendIds,
+      this.trendPointLimit,
+      this.fontSizes.trends,
+      this.trendMarks,
+    ];
+    if (
+      this.trendCache &&
+      this.trendCache.key.every((item, index) => item === key[index])
+    )
+      return this.trendCache.value;
+    const series = this.selectedTrendChannels.map((channel) => ({
+      channel,
+      points: this.trendSeriesPoints(channel),
+    }));
+    const value = this.buildTrend(series);
+    this.trendCache = { key, value };
+    return value;
+  }
+  private buildTrend(
+    series: Array<{ channel: SensorChannel; points: TrendPoint[] }>,
+  ): TrendCache {
+    const all = series.flatMap((item) => item.points);
+    const values = all
+      .map((point) => point.value)
+      .filter((value): value is number => Number.isFinite(value));
+    const times = all.map((point) => Date.parse(point.time)).filter(Number.isFinite);
+    const valueMin = values.length ? Math.min(...values) : 0;
+    const valueMax = values.length ? Math.max(...values) : 1;
+    const padding = Math.max(0.5, (valueMax - valueMin) * 0.1);
+    const now = Date.now();
+    let minTime = times.length ? Math.min(...times) : now - 60000;
+    let maxTime = times.length ? Math.max(...times) : now;
+    if (this.trendMode === "history" && this.trendHistory) {
+      minTime = Date.parse(this.trendHistory.from);
+      maxTime = Math.min(Date.parse(this.trendHistory.to), Math.max(now, maxTime));
+    }
+    const bounds = {
+      minValue: valueMin - padding,
+      maxValue: valueMax + padding,
+      minTime,
+      maxTime: maxTime > minTime ? maxTime : minTime + 1000,
+    };
+    const marks = this.trendMarks;
+    const shows = (state: TrendPoint["state"]) =>
+      state !== "ok" && (marks === "all" || marks === state);
+    const lines = series.map(({ channel, points }, seriesIndex) => {
+      let path = "",
+        pen = false;
+      const markers: TrendMarker[] = [];
+      for (const [pointIndex, point] of points.entries()) {
+        const finite = Number.isFinite(point.value);
         const position = this.trendPointPosition(
           point.time,
-          point.value,
+          finite ? (point.value as number) : bounds.minValue,
           bounds,
         );
-        return `${position.x},${position.y}`;
-      })
-      .join(" ");
+        if (finite) {
+          path += `${pen ? "L" : "M"}${position.x.toFixed(1)},${position.y.toFixed(1)}`;
+          pen = true;
+        } else pen = false; // A fault leaves a gap in the line.
+        if (shows(point.state))
+          markers.push({
+            x: position.x,
+            y: finite ? position.y : 382,
+            state: point.state,
+            series: seriesIndex,
+            point: pointIndex,
+            channelId: channel.id,
+            name: channel.name,
+            unit: this.unit(channel),
+            time: point.time,
+            value: finite ? (point.value as number) : null,
+            reason: point.reason ?? "",
+            low: point.low ?? (Number.isFinite(channel.web_lo) ? channel.web_lo : null),
+            high: point.high ?? (Number.isFinite(channel.web_hi) ? channel.web_hi : null),
+          });
+      }
+      const last = [...points].reverse().find((point) => Number.isFinite(point.value));
+      return {
+        path,
+        markers,
+        latest: last
+          ? {
+              ...this.trendPointPosition(last.time, last.value as number, bounds),
+              value: last.value as number,
+            }
+          : null,
+      };
+    });
+    const events: TrendEvent[] = [];
+    for (const { channel, points } of series) {
+      let current: TrendEvent | null = null;
+      for (const point of points) {
+        if (point.state === "ok" || (current && current.state !== point.state)) {
+          if (current) events.push(current);
+          current = null;
+        }
+        if (point.state === "ok") continue;
+        if (!current)
+          current = {
+            id: channel.id,
+            name: channel.name,
+            unit: this.unit(channel),
+            state: point.state,
+            start: point.time,
+            end: point.time,
+            count: 0,
+            reason: point.reason ?? "",
+            peak: null,
+          };
+        current.end = point.time;
+        current.count += 1;
+        if (Number.isFinite(point.value)) {
+          const value = point.value as number;
+          const mid = ((point.high ?? channel.web_hi) + (point.low ?? channel.web_lo)) / 2;
+          if (current.peak === null || Math.abs(value - mid) > Math.abs(current.peak - mid)) {
+            current.peak = value;
+            if (point.reason) current.reason = point.reason;
+          }
+        }
+      }
+      if (current) events.push(current);
+    }
+    events.sort((a, b) => b.start.localeCompare(a.start));
+    const markers = lines
+      .flatMap((line) => line.markers)
+      .sort(
+        (a, b) =>
+          Date.parse(a.time) - Date.parse(b.time) || a.series - b.series,
+      );
+    return {
+      bounds,
+      lines,
+      events: events.filter((event) => shows(event.state)),
+      allEvents: events,
+      markers,
+      points: series.map((item) => item.points),
+      alarmPoints: all.filter((point) => point.state === "alarm").length,
+      errorPoints: all.filter((point) => point.state === "error").length,
+    };
+  }
+  /** The marker under the pointer, shown with a tooltip. */
+  trendHover: TrendMarker | null = null;
+  /** The marker the detail dialog shows, kept by channel and time. */
+  private trendDetailKey: { channelId: string; time: string } | null = null;
+  private trendSwipeX: number | null = null;
+
+  /** Picks the nearest marker, so dense points are still easy to hit. */
+  private trendMarkerAt(event: MouseEvent): TrendMarker | null {
+    const svg = event.currentTarget as SVGSVGElement | null;
+    const rect = svg?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return null;
+    const x = ((event.clientX - rect.left) / rect.width) * 1000;
+    const y = ((event.clientY - rect.top) / rect.height) * this.trendPlot.height;
+    // About 14 screen pixels, whatever the chart's rendered size.
+    const reach = (14 / rect.width) * 1000;
+    let best: TrendMarker | null = null,
+      bestDistance = reach * reach;
+    for (const marker of this.trendData.markers) {
+      const distance = (marker.x - x) ** 2 + (marker.y - y) ** 2;
+      if (distance <= bestDistance) {
+        best = marker;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+  onTrendPointerMove(event: MouseEvent): void {
+    const marker = this.trendMarkerAt(event);
+    if (marker !== this.trendHover) this.trendHover = marker;
+  }
+  onTrendChartClick(event: MouseEvent): void {
+    const marker = this.trendMarkerAt(event);
+    if (marker) this.openTrendDetail(marker);
+  }
+  /** Tooltip position in percent of the chart, flipped near the edges. */
+  trendTooltipStyle(marker: TrendMarker): Record<string, string> {
+    const left = marker.x / 10,
+      top = (marker.y / this.trendPlot.height) * 100;
+    const shiftX = left > 80 ? "-100%" : left < 20 ? "0%" : "-50%";
+    const below = top < 30;
+    return {
+      left: `${left}%`,
+      top: `${top}%`,
+      transform: `translate(${shiftX}, ${below ? "14px" : "calc(-100% - 14px)"})`,
+    };
+  }
+  openTrendDetail(marker: TrendMarker): void {
+    this.trendHover = null;
+    this.trendDetailKey = { channelId: marker.channelId, time: marker.time };
+    setTimeout(() => this.trendDetailDialog?.nativeElement.focus());
+  }
+  /** Opens the first reading of an event from the 異常事件 table. */
+  openTrendEvent(event: TrendEvent): void {
+    const marker = this.trendData.markers.find(
+      (item) => item.channelId === event.id && item.time === event.start,
+    );
+    if (marker) this.openTrendDetail(marker);
+  }
+  /** Only a press on the dimmed backdrop itself closes the dialog. */
+  onTrendBackdropMouseDown(event: MouseEvent): void {
+    if (event.target === event.currentTarget) this.closeTrendDetail();
+  }
+  closeTrendDetail(): void {
+    this.trendDetailKey = null;
+  }
+  /** Previous / next stay on the monitoring point being shown. */
+  private get trendDetailList(): TrendMarker[] {
+    const markers = this.trendData.markers;
+    const key = this.trendDetailKey;
+    return key
+      ? markers.filter((marker) => marker.channelId === key.channelId)
+      : [];
+  }
+  get trendDetailPosition(): { index: number; total: number } {
+    const key = this.trendDetailKey;
+    const list = this.trendDetailList;
+    return {
+      index: key
+        ? list.findIndex(
+            (marker) =>
+              marker.channelId === key.channelId && marker.time === key.time,
+          )
+        : -1,
+      total: list.length,
+    };
+  }
+  get trendDetail(): TrendMarker | null {
+    const { index } = this.trendDetailPosition;
+    return index >= 0 ? this.trendDetailList[index] : null;
+  }
+  stepTrendDetail(delta: number): void {
+    const { index, total } = this.trendDetailPosition;
+    const next = this.trendDetailList[Math.max(0, Math.min(total - 1, index + delta))];
+    if (next) this.trendDetailKey = { channelId: next.channelId, time: next.time };
+  }
+  onTrendDetailKey(event: KeyboardEvent): void {
+    if (event.key === "ArrowLeft") this.stepTrendDetail(-1);
+    else if (event.key === "ArrowRight") this.stepTrendDetail(1);
+    else if (event.key === "Escape") this.closeTrendDetail();
+    else return;
+    event.preventDefault();
+  }
+  onTrendDetailTouchStart(event: TouchEvent): void {
+    this.trendSwipeX = event.touches[0]?.clientX ?? null;
+  }
+  /** A sideways swipe moves to the previous or next point, like slides. */
+  onTrendDetailTouchEnd(event: TouchEvent): void {
+    const start = this.trendSwipeX,
+      end = event.changedTouches[0]?.clientX;
+    this.trendSwipeX = null;
+    if (start === null || end === undefined || Math.abs(end - start) < 50) return;
+    this.stepTrendDetail(end < start ? 1 : -1);
+  }
+  /** The run of abnormal readings this marker belongs to. */
+  get trendDetailEvent(): TrendEvent | null {
+    const marker = this.trendDetail;
+    if (!marker) return null;
+    return (
+      this.trendData.allEvents.find(
+        (event) =>
+          event.id === marker.channelId &&
+          event.state === marker.state &&
+          Date.parse(event.start) <= Date.parse(marker.time) &&
+          Date.parse(marker.time) <= Date.parse(event.end),
+      ) ?? null
+    );
+  }
+  /** How far the reading is past the limit, e.g. "高於上限 1.5 °C". */
+  get trendDetailExcess(): string {
+    const marker = this.trendDetail;
+    if (!marker || marker.value === null) return "";
+    const unit = marker.unit ? ` ${marker.unit}` : "";
+    if (marker.high !== null && marker.value > marker.high)
+      return `高於上限 ${(marker.value - marker.high).toFixed(1)}${unit}`;
+    if (marker.low !== null && marker.value < marker.low)
+      return `低於下限 ${(marker.low - marker.value).toFixed(1)}${unit}`;
+    return "";
+  }
+  get trendDetailAdvice(): string {
+    const marker = this.trendDetail;
+    if (!marker) return "";
+    if (marker.state === "error")
+      return "感應器在這個時間沒有回傳可用的讀值，可能是斷線、電源或感應器故障。請檢查設備與接線；恢復後曲線會接續顯示。";
+    if (marker.value !== null && marker.high !== null && marker.value > marker.high)
+      return "讀值高於警報上限。請確認冷藏設備的門是否關好、壓縮機與溫控是否正常，必要時移轉存放物品。";
+    if (marker.value !== null && marker.low !== null && marker.value < marker.low)
+      return "讀值低於警報下限。請確認溫控設定是否過低、出風口是否直吹物品，避免物品結凍。";
+    return "這筆讀值被判定為警報，請依原因檢查設備狀態。";
+  }
+  /** Up to 20 readings on each side of the marker, with its limits. */
+  get trendDetailChart(): TrendDetailChart | null {
+    const marker = this.trendDetail;
+    const points = marker ? this.trendData.points[marker.series] : null;
+    if (!marker || !points?.length) return null;
+    const from = Math.max(0, marker.point - 20),
+      slice = points.slice(from, marker.point + 21);
+    const values = slice
+      .map((point) => point.value)
+      .filter((value): value is number => Number.isFinite(value));
+    if (marker.low !== null) values.push(marker.low);
+    if (marker.high !== null) values.push(marker.high);
+    const min = Math.min(...values),
+      max = Math.max(...values);
+    const pad = Math.max(0.5, (max - min) * 0.12);
+    const top = max + pad,
+      bottom = min - pad;
+    const x = (index: number) =>
+      slice.length > 1 ? 10 + (index / (slice.length - 1)) * 380 : 200;
+    const y = (value: number) => 8 + ((top - value) / (top - bottom)) * 94;
+    let path = "",
+      pen = false;
+    const faults: number[] = [];
+    slice.forEach((point, index) => {
+      if (Number.isFinite(point.value)) {
+        path += `${pen ? "L" : "M"}${x(index).toFixed(1)},${y(point.value as number).toFixed(1)}`;
+        pen = true;
+      } else {
+        pen = false;
+        faults.push(x(index));
+      }
+    });
+    const at = marker.point - from;
+    return {
+      path,
+      point: marker.value === null ? null : { x: x(at), y: y(marker.value) },
+      faults,
+      low: marker.low === null ? null : { y: y(marker.low), value: marker.low },
+      high: marker.high === null ? null : { y: y(marker.high), value: marker.high },
+      from: slice[0].time,
+      to: slice[slice.length - 1].time,
+    };
+  }
+  /** Full date and time, for the tooltip and the detail dialog. */
+  formatTrendFullTime(value: string): string {
+    const date = new Date(value);
+    const pad = (item: number) => String(item).padStart(2, "0");
+    return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${this.formatTime(date)}`;
+  }
+  trendPath(index: number): string {
+    return this.trendData.lines[index]?.path ?? "";
+  }
+  trendMarkers(index: number): TrendMarker[] {
+    return this.trendData.lines[index]?.markers ?? [];
+  }
+  get trendEvents(): TrendEvent[] {
+    return this.trendData.events;
+  }
+  get trendAbnormalCounts(): { alarm: number; error: number } {
+    const data = this.trendData;
+    return { alarm: data.alarmPoints, error: data.errorPoints };
+  }
+  /** Spans longer than a day show the date as well. */
+  formatTrendTime(value: string | number, withDate = false): string {
+    const date = new Date(value);
+    // With a date the chart is not needed, so buildTrend() may call this.
+    if (!withDate) {
+      const bounds = this.trendData.bounds;
+      if (bounds.maxTime - bounds.minTime < 24 * 3600_000)
+        return this.formatTime(date);
+    }
+    const pad = (item: number) => String(item).padStart(2, "0");
+    return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}${
+      withDate ? `:${pad(date.getSeconds())}` : ""
+    }`;
   }
   /** Plot area in viewBox units; margins grow with the chart font size. */
   get trendPlot(): {
@@ -2488,31 +3138,8 @@ export class AppComponent implements OnInit, OnDestroy {
       height: 382 + 48 * scale,
     };
   }
-  get trendBounds(): {
-    minValue: number;
-    maxValue: number;
-    minTime: number;
-    maxTime: number;
-  } {
-    const points = this.selectedTrendChannels.flatMap((channel) =>
-      channel.history.slice(-this.trendPointLimit),
-    );
-    const values = points.map((point) => point.value).filter(Number.isFinite);
-    const times = points
-      .map((point) => Date.parse(point.time))
-      .filter(Number.isFinite);
-    const valueMin = values.length ? Math.min(...values) : 0;
-    const valueMax = values.length ? Math.max(...values) : 1;
-    const padding = Math.max(0.5, (valueMax - valueMin) * 0.1);
-    const now = Date.now();
-    const minTime = times.length ? Math.min(...times) : now - 60000;
-    const rawMaxTime = times.length ? Math.max(...times) : now;
-    return {
-      minValue: valueMin - padding,
-      maxValue: valueMax + padding,
-      minTime,
-      maxTime: rawMaxTime > minTime ? rawMaxTime : minTime + 1000,
-    };
+  get trendBounds(): TrendBounds {
+    return this.trendData.bounds;
   }
   get trendYTicks(): Array<{ y: number; value: number }> {
     const bounds = this.trendBounds;
@@ -2530,14 +3157,14 @@ export class AppComponent implements OnInit, OnDestroy {
         bounds.minTime + index * ((bounds.maxTime - bounds.minTime) / 5);
       return {
         x: left + index * ((right - left) / 5),
-        label: this.formatTime(new Date(time)),
+        label: this.formatTrendTime(time),
       };
     });
   }
   trendPointPosition(
     time: string,
     value: number,
-    bounds = this.trendBounds,
+    bounds: TrendBounds = this.trendBounds,
   ): { x: number; y: number } {
     const { left, right } = this.trendPlot;
     const timestamp = Date.parse(time);
@@ -2555,16 +3182,8 @@ export class AppComponent implements OnInit, OnDestroy {
       y: Math.max(22, Math.min(382, y)),
     };
   }
-  trendLatestPoint(
-    channel: SensorChannel,
-  ): { x: number; y: number; value: number } | null {
-    const point = channel.history.slice(-this.trendPointLimit).at(-1);
-    return point
-      ? {
-          ...this.trendPointPosition(point.time, point.value),
-          value: point.value,
-        }
-      : null;
+  trendLatestPoint(index: number): { x: number; y: number; value: number } | null {
+    return this.trendData.lines[index]?.latest ?? null;
   }
 
   private async prepareAlertAudio(): Promise<AudioContext> {

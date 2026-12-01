@@ -9,9 +9,9 @@
     { "code": "dashboard.sensors", "label": "感應器卡片", "type": "card", "roles": ["operator", "guest"] }
   ] },
   { "code": "trends.view", "label": "趨勢圖", "type": "menu", "icon": "trending_up", "children": [
-    { "code": "trends.toolbar", "label": "更新控制列", "type": "card", "roles": ["operator", "guest"] },
+    { "code": "trends.toolbar", "label": "時間查詢列", "type": "card", "roles": ["operator", "guest"] },
     { "code": "trends.channels", "label": "選擇通道", "type": "card", "roles": ["operator", "guest"] },
-    { "code": "trends.chart", "label": "PV 即時溫度圖", "type": "card", "roles": ["operator", "guest"] }
+    { "code": "trends.chart", "label": "PV 溫度圖", "type": "card", "roles": ["operator", "guest"] }
   ] },
   { "code": "reports.view", "label": "報表資料", "type": "menu", "icon": "table_view", "children": [
     { "code": "reports.filter", "label": "查詢條件", "type": "card", "roles": ["operator", "guest"] },
@@ -19,7 +19,7 @@
     { "code": "reports.table", "label": "歷史資料表", "type": "card", "roles": ["operator", "guest"] },
     { "code": "reports.export", "label": "匯出 CSV", "type": "action", "roles": ["operator"] }
   ] },
-  { "code": "alarms.view", "label": "警報中心", "type": "menu", "icon": "notifications_active", "children": [
+  { "code": "alarms.view", "label": "警報紀錄", "type": "menu", "icon": "notifications_active", "children": [
     { "code": "alarms.tab.all", "label": "全部", "type": "tab", "roles": ["operator", "guest"] },
     { "code": "alarms.tab.alarm", "label": "警報", "type": "tab", "roles": ["operator", "guest"] },
     { "code": "alarms.tab.error", "label": "異常", "type": "tab", "roles": ["operator", "guest"] }

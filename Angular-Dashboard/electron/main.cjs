@@ -46,13 +46,21 @@ function registerIpc() {
     return true;
   });
   ipcMain.handle("alerts:notify", (_event, input) =>
-    notify(input.token, input.body, input.test === true),
+    input.test === true
+      ? db.auditAction(input.token, "設定", "測試桌面通知", "桌面異常通知", () =>
+          notify(input.token, input.body, true),
+        )
+      : notify(input.token, input.body, false),
   );
   ipcMain.handle("line:save", (_event, input) =>
     db.saveLineSettings(input.token, input.settings),
   );
   ipcMain.handle("line:notify", (_event, input) =>
-    notifyLine(input.token, input.body, input.test === true),
+    input.test === true
+      ? db.auditAction(input.token, "設定", "測試 LINE 通知", "LINE 通知", () =>
+          notifyLine(input.token, input.body, true),
+        )
+      : notifyLine(input.token, input.body, false),
   );
   ipcMain.handle("db:cleanup-history", (_event, input) =>
     db.cleanupHistory(input.token, mainWindow, dialog),
@@ -103,6 +111,9 @@ function registerIpc() {
   );
   ipcMain.handle("reports:query", (_event, input) =>
     db.queryReport(input.token, input.filter),
+  );
+  ipcMain.handle("trends:query", (_event, input) =>
+    db.queryTrendHistory(input.token, input.filter),
   );
   ipcMain.handle("reports:export", (_event, input) =>
     db.exportReport(input.token, input.filter, mainWindow, dialog),

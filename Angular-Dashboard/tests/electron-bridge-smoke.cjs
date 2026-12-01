@@ -32,6 +32,8 @@ app.on("browser-window-created", (_event, window) => {
         await window.c62Db.saveChannelLimits(result.session.token,'001',{low:3,high:7});
         const channels = await window.c62Db.latestChannels(result.session.token);
         if (channels[0].web_lo !== 3 || channels[0].web_hi !== 7) throw new Error('Saved limits not returned');
+        const trend = await window.c62Db.queryTrendHistory(result.session.token, {ids:['001'], from:new Date(Date.now()-3600000).toISOString(), to:new Date(Date.now()+60000).toISOString()});
+        if (trend.channels[0].total < 1 || trend.channels[0].points[0].value !== 5) throw new Error('Trend history query failed');
         await window.c62Db.logout(result.session.token);
         // Exercise the real compiled Angular login and modal bindings in this fixture.
         const waitFor = async (read) => {

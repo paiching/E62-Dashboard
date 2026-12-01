@@ -442,68 +442,228 @@
 
       <ng-container *ngIf="view === 'trends' && canView('trends')">
         <section class="trend-toolbar panel" *ngIf="can('trends.toolbar')">
-          <label
-            >保留點數<select [(ngModel)]="trendPointLimit">
-              <option *ngFor="let option of pointOptions" [value]="option">
-                {{ option }} 點
-              </option>
+          <div class="trend-mode" role="group" aria-label="顯示模式">
+            <button
+              type="button"
+              [class.active]="trendMode === 'live'"
+              (click)="setTrendMode('live')"
+            >
+              <mat-icon>schedule</mat-icon>即時
+            </button>
+            <button
+              type="button"
+              [class.active]="trendMode === 'history'"
+              (click)="setTrendMode('history')"
+            >
+              <mat-icon>history</mat-icon>歷史查詢
+            </button>
+          </div>
+          <ng-container *ngIf="trendMode === 'live'">
+            <label
+              >保留點數<select [(ngModel)]="trendPointLimit">
+                <option *ngFor="let option of pointOptions" [ngValue]="option">
+                  {{ option }} 點
+                </option>
+              </select></label
+            ><small
+              class="trend-point-hint"
+              *ngIf="trendAvailablePoints < trendPointLimit"
+              >目前已累積 {{ trendAvailablePoints }} 點，資料持續累積中</small
+            ><span>更新時間：{{ formatTime(lastUpdated) }}</span>
+          </ng-container>
+          <div class="trend-query" *ngIf="trendMode === 'history'">
+            <div class="trend-ranges">
+              <button
+                type="button"
+                *ngFor="let range of trendRanges"
+                [class.active]="trendRange === range.key"
+                (click)="setTrendRange(range.key)"
+              >
+                {{ range.label }}
+              </button>
+            </div>
+            <label
+              >開始時間<input
+                type="datetime-local"
+                [(ngModel)]="trendFrom"
+                (ngModelChange)="onTrendTimeChange()"
+            /></label>
+            <label
+              >結束時間<input
+                type="datetime-local"
+                [(ngModel)]="trendTo"
+                (ngModelChange)="onTrendTimeChange()"
+            /></label>
+            <button
+              type="button"
+              class="primary-button"
+              (click)="runTrendQuery()"
+              [disabled]="trendLoading"
+            >
+              <mat-icon>search</mat-icon>{{ trendLoading ? "查詢中…" : "查詢" }}
+            </button>
+          </div>
+          <label class="trend-marks"
+            >標示異常點<select [(ngModel)]="trendMarks">
+              <option value="all">警報與異常</option>
+              <option value="alarm">只標警報</option>
+              <option value="error">只標異常</option>
+              <option value="none">不標示</option>
             </select></label
-          ><button
-            class="secondary-button"
-            (click)="trendPaused = !trendPaused"
           >
-            <mat-icon
-              [svgIcon]="trendPaused ? 'play_arrow' : 'pause'"
-            ></mat-icon
-            >{{ trendPaused ? "繼續即時更新" : "暫停更新" }}</button
-          ><span>更新時間：{{ formatTime(lastUpdated) }}</span>
         </section>
+        <div
+          class="permission-save-message trend-message"
+          [class.is-error]="trendFailed"
+          *ngIf="trendMessage && trendMode === 'history'"
+        >
+          {{ trendMessage }}
+        </div>
         <section
           class="trend-workspace"
           [class.is-single]="!can('trends.channels') || !can('trends.chart')"
         >
-          <aside
+          <div
             class="panel trend-channel-panel"
             *ngIf="can('trends.channels')"
           >
-            <h3>
-              選擇通道 <span>{{ selectedTrendIds.length }}/8</span>
-            </h3>
-            <div class="trend-channel-search">
-              <mat-icon>search</mat-icon
-              ><input
-                type="search"
-                [(ngModel)]="trendQuery"
-                placeholder="搜尋編號或名稱"
-              />
-            </div>
-            <select [(ngModel)]="trendStatus">
-              <option value="all">全部狀態</option>
-              <option value="ok">正常</option>
-              <option value="alarm">警報</option>
-              <option value="error">異常</option>
-            </select>
-            <div class="trend-channel-list">
-              <label *ngFor="let channel of trendChannels"
-                ><input
-                  type="checkbox"
-                  [checked]="selectedTrendIds.includes(channel.id)"
-                  (change)="toggleTrend(channel.id)"
-                /><span
-                  ><b>CH{{ channel.id }}</b
-                  ><small>{{ channel.name }}</small></span
-                ><em>{{ formatValue(channel.pv) }} {{ unit(channel) }}</em></label
-              >
-            </div>
-          </aside>
+            <span class="trend-picker-label"
+              >選擇通道 <b>{{ selectedTrendIds.length }}/8</b></span
+            >
+            <button
+              type="button"
+              class="trend-picker-trigger"
+              [class.is-open]="trendPickerOpen"
+              aria-haspopup="dialog"
+              [attr.aria-expanded]="trendPickerOpen"
+              (click)="toggleTrendPicker()"
+            >
+              <span class="trend-picker-chips">
+                <span
+                  *ngFor="let channel of selectedTrendChannels; let index = index"
+                  class="trend-picker-chip"
+                  ><i [style.background]="seriesColors[index]"></i>CH{{
+                    channel.id
+                  }}
+                  {{ channel.name }}</span
+                >
+                <span class="trend-picker-empty" *ngIf="!selectedTrendIds.length"
+                  >請選擇要比較的通道</span
+                >
+              </span>
+              <mat-icon>expand_more</mat-icon>
+            </button>
+            <div
+              class="trend-picker-backdrop"
+              *ngIf="trendPickerOpen"
+              (click)="trendPickerOpen = false"
+            ></div>
+            <section
+              class="trend-picker-panel"
+              *ngIf="trendPickerOpen"
+              role="dialog"
+              aria-label="選擇通道"
+              (keydown.escape)="trendPickerOpen = false"
+            >
+              <header>
+                <mat-icon>monitor_heart</mat-icon>
+                <div>
+                  <span>通道（查詢數量上限為 8 個）</span>
+                  <b>{{ trendPickerSummary }}</b>
+                </div>
+                <button
+                  type="button"
+                  class="trend-picker-auto"
+                  title="優先選取警報、異常的通道，再依編號補滿 8 個"
+                  (click)="autoSelectTrends()"
+                >
+                  自動選取
+                </button>
+                <button
+                  type="button"
+                  class="trend-picker-close"
+                  aria-label="關閉"
+                  (click)="trendPickerOpen = false"
+                >
+                  <mat-icon>close</mat-icon>
+                </button>
+              </header>
+              <div class="trend-picker-filters">
+                <input
+                  #trendPickerSearch
+                  type="search"
+                  [(ngModel)]="trendQuery"
+                  placeholder="搜尋編號或名稱"
+                />
+                <select [(ngModel)]="trendStatus" aria-label="狀態">
+                  <option value="all">全部狀態</option>
+                  <option value="ok">正常</option>
+                  <option value="alarm">警報</option>
+                  <option value="error">異常</option>
+                </select>
+              </div>
+              <div class="trend-picker-list">
+                <ng-container *ngFor="let group of trendChannelGroups">
+                  <h4>{{ group.label }}</h4>
+                  <label
+                    *ngFor="let channel of group.channels"
+                    [class.is-disabled]="
+                      selectedTrendIds.length >= 8 &&
+                      !selectedTrendIds.includes(channel.id)
+                    "
+                    ><input
+                      type="checkbox"
+                      [checked]="selectedTrendIds.includes(channel.id)"
+                      [disabled]="
+                        selectedTrendIds.length >= 8 &&
+                        !selectedTrendIds.includes(channel.id)
+                      "
+                      (change)="toggleTrend(channel.id)"
+                    /><span
+                      ><b>CH{{ channel.id }}</b>
+                      {{ channel.name }}</span
+                    ><em [ngClass]="state(channel)"
+                      >{{ formatValue(channel.pv) }} {{ unit(channel) }}</em
+                    ></label
+                  >
+                </ng-container>
+                <p *ngIf="!trendChannelGroups.length">沒有符合條件的通道</p>
+              </div>
+              <footer>
+                <span>已選 {{ selectedTrendIds.length }} / 8</span>
+                <button
+                  type="button"
+                  (click)="clearTrends()"
+                  [disabled]="!selectedTrendIds.length"
+                >
+                  全部取消
+                </button>
+              </footer>
+            </section>
+          </div>
           <div class="panel trend-chart-panel" *ngIf="can('trends.chart')">
             <div class="trend-chart-heading">
               <div>
                 <mat-icon>trending_up</mat-icon>
                 <div>
-                  <h3>PV 即時溫度</h3>
-                  <p>{{ selectedTrendChannels.length }} 個通道比較</p>
+                  <h3>
+                    {{ trendMode === "history" ? "PV 歷史溫度" : "PV 即時溫度" }}
+                  </h3>
+                  <p>
+                    {{ selectedTrendChannels.length }} 個通道比較<ng-container
+                      *ngIf="trendMode === 'history' && trendHistory"
+                      >｜{{ formatTrendTime(trendHistory.from, true) }} ～
+                      {{ formatTrendTime(trendHistory.to, true) }}</ng-container
+                    >
+                  </p>
                 </div>
+              </div>
+              <div class="trend-abnormal-summary">
+                <span class="is-alarm"
+                  ><i></i>警報 {{ trendAbnormalCounts.alarm }} 點</span
+                ><span class="is-error"
+                  ><i></i>異常 {{ trendAbnormalCounts.error }} 點</span
+                >
               </div>
             </div>
             <div class="trend-legend">
@@ -517,10 +677,15 @@
               </button>
             </div>
             <div class="trend-chart-scroll">
+              <div class="trend-chart-canvas">
               <svg
                 class="trend-chart"
                 *ngIf="trendPlot as plot"
                 [attr.viewBox]="'0 0 1000 ' + plot.height"
+                [class.is-pointing]="trendHover"
+                (mousemove)="onTrendPointerMove($event)"
+                (mouseleave)="trendHover = null"
+                (click)="onTrendChartClick($event)"
               >
                 <rect
                   class="trend-plot-background"
@@ -568,11 +733,29 @@
                   "
                   class="trend-series"
                 >
-                  <polyline
-                    [attr.points]="trendPolyline(channel)"
+                  <path
+                    class="trend-line"
+                    [attr.d]="trendPath(index)"
                     [style.stroke]="seriesColors[index]"
-                  ></polyline>
-                  <ng-container *ngIf="trendLatestPoint(channel) as latest">
+                  ></path>
+                  <ng-container *ngFor="let marker of trendMarkers(index)">
+                    <circle
+                      *ngIf="marker.state === 'alarm'"
+                      class="trend-marker is-alarm"
+                      [attr.cx]="marker.x"
+                      [attr.cy]="marker.y"
+                      r="4.5"
+                    ></circle>
+                    <path
+                      *ngIf="marker.state === 'error'"
+                      class="trend-marker is-error"
+                      [attr.d]="
+                        'M' + marker.x + ',' + (marker.y - 9) +
+                        'l5,9h-10z'
+                      "
+                    ></path>
+                  </ng-container>
+                  <ng-container *ngIf="trendLatestPoint(index) as latest">
                     <circle
                       [attr.cx]="latest.x"
                       [attr.cy]="latest.y"
@@ -607,7 +790,97 @@
                 >
                   溫度 (°C)
                 </text>
+                <circle
+                  *ngIf="trendHover as hover"
+                  class="trend-hover-ring"
+                  [attr.cx]="hover.x"
+                  [attr.cy]="hover.state === 'error' ? hover.y - 4 : hover.y"
+                  r="9"
+                ></circle>
               </svg>
+              <div
+                class="trend-tooltip"
+                *ngIf="trendHover as hover"
+                role="tooltip"
+                [ngStyle]="trendTooltipStyle(hover)"
+              >
+                <b>CH{{ hover.channelId }} {{ hover.name }}</b>
+                <span>{{ formatTrendFullTime(hover.time) }}</span>
+                <span
+                  ><em
+                    [class.is-alarm]="hover.state === 'alarm'"
+                    [class.is-error]="hover.state === 'error'"
+                    >{{ hover.state === "alarm" ? "警報" : "異常" }}</em
+                  >{{
+                    hover.value === null
+                      ? "無讀值"
+                      : (hover.value | number: "1.1-1") + " " + hover.unit
+                  }}</span
+                >
+                <span *ngIf="hover.reason">{{ hover.reason }}</span>
+                <small>點擊查看詳細說明</small>
+              </div>
+              </div>
+            </div>
+            <div class="trend-events" *ngIf="trendMarks !== 'none'">
+              <h4>
+                <mat-icon>warning</mat-icon>異常事件
+                <span>{{ trendEvents.length }} 筆</span>
+              </h4>
+              <p class="trend-events-empty" *ngIf="!trendEvents.length">
+                {{
+                  trendMode === "history"
+                    ? "查詢區間內沒有警報或異常"
+                    : "畫面上的資料沒有超出上下限"
+                }}
+              </p>
+              <div class="table-scroll" *ngIf="trendEvents.length">
+                <table class="trend-events-table">
+                  <thead>
+                    <tr>
+                      <th>通道</th>
+                      <th>狀態</th>
+                      <th>開始</th>
+                      <th>結束</th>
+                      <th>筆數</th>
+                      <th>極值</th>
+                      <th>原因</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      *ngFor="let event of trendEvents"
+                      class="is-clickable"
+                      tabindex="0"
+                      (click)="openTrendEvent(event)"
+                      (keydown.enter)="openTrendEvent(event)"
+                    >
+                      <td>
+                        <b>CH{{ event.id }}</b><small>{{ event.name }}</small>
+                      </td>
+                      <td>
+                        <span
+                          class="trend-state"
+                          [class.is-alarm]="event.state === 'alarm'"
+                          [class.is-error]="event.state === 'error'"
+                          >{{ event.state === "alarm" ? "警報" : "異常" }}</span
+                        >
+                      </td>
+                      <td>{{ formatTrendTime(event.start, true) }}</td>
+                      <td>{{ formatTrendTime(event.end, true) }}</td>
+                      <td>{{ event.count }}</td>
+                      <td>
+                        {{
+                          event.peak === null
+                            ? "—"
+                            : (event.peak | number: "1.1-1") + " " + event.unit
+                        }}
+                      </td>
+                      <td class="audit-text">{{ event.reason }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -2283,6 +2556,156 @@
       </ng-container>
     </main>
   </div>
+</div>
+
+<div
+  class="modal-backdrop"
+  *ngIf="trendDetail as detail"
+  (mousedown)="onTrendBackdropMouseDown($event)"
+>
+  <section
+    #trendDetailDialog
+    class="trend-detail"
+    role="dialog"
+    aria-modal="true"
+    aria-label="異常點詳細說明"
+    tabindex="-1"
+    [class.is-alarm]="detail.state === 'alarm'"
+    [class.is-error]="detail.state === 'error'"
+    (keydown)="onTrendDetailKey($event)"
+    (touchstart)="onTrendDetailTouchStart($event)"
+    (touchend)="onTrendDetailTouchEnd($event)"
+  >
+    <header class="trend-detail-header">
+      <i [style.background]="seriesColors[detail.series]"></i>
+      <div>
+        <span>異常點詳細說明</span>
+        <h2>CH{{ detail.channelId }} {{ detail.name }}</h2>
+      </div>
+      <span
+        class="trend-state"
+        [class.is-alarm]="detail.state === 'alarm'"
+        [class.is-error]="detail.state === 'error'"
+        >{{ detail.state === "alarm" ? "警報" : "異常" }}</span
+      >
+      <button
+        type="button"
+        class="icon-button"
+        aria-label="關閉"
+        (click)="closeTrendDetail()"
+      >
+        <mat-icon>close</mat-icon>
+      </button>
+    </header>
+    <div class="trend-detail-body">
+      <div class="trend-detail-reading">
+        <strong *ngIf="detail.value !== null; else noReading"
+          >{{ detail.value | number: "1.1-1" }}<span>{{ detail.unit }}</span></strong
+        >
+        <ng-template #noReading><strong>無讀值</strong></ng-template>
+        <div>
+          <time>{{ formatTrendFullTime(detail.time) }}</time>
+          <b *ngIf="trendDetailExcess">{{ trendDetailExcess }}</b>
+        </div>
+      </div>
+      <svg
+        class="trend-detail-chart"
+        *ngIf="trendDetailChart as chart"
+        viewBox="0 0 400 118"
+        role="img"
+        aria-label="這個時間前後的讀值"
+      >
+        <rect x="10" y="8" width="380" height="94"></rect>
+        <g *ngIf="chart.high as line" class="trend-detail-limit">
+          <line x1="10" x2="390" [attr.y1]="line.y" [attr.y2]="line.y"></line>
+          <text x="388" [attr.y]="line.y - 3" text-anchor="end">
+            上限 {{ line.value }}
+          </text>
+        </g>
+        <g *ngIf="chart.low as line" class="trend-detail-limit">
+          <line x1="10" x2="390" [attr.y1]="line.y" [attr.y2]="line.y"></line>
+          <text x="388" [attr.y]="line.y + 11" text-anchor="end">
+            下限 {{ line.value }}
+          </text>
+        </g>
+        <path
+          class="trend-detail-line"
+          [attr.d]="chart.path"
+          [style.stroke]="seriesColors[detail.series]"
+        ></path>
+        <path
+          *ngFor="let x of chart.faults"
+          class="trend-marker is-error"
+          [attr.d]="'M' + x + ',93l5,9h-10z'"
+        ></path>
+        <circle
+          *ngIf="chart.point as point"
+          class="trend-detail-point"
+          [attr.cx]="point.x"
+          [attr.cy]="point.y"
+          r="5.5"
+        ></circle>
+        <line
+          *ngIf="!chart.point"
+          class="trend-detail-cursor"
+          [attr.x1]="chart.faults.length ? chart.faults[0] : 200"
+          [attr.x2]="chart.faults.length ? chart.faults[0] : 200"
+          y1="8"
+          y2="102"
+        ></line>
+        <text x="10" y="115">{{ formatTrendTime(chart.from, true) }}</text>
+        <text x="390" y="115" text-anchor="end">
+          {{ formatTrendTime(chart.to, true) }}
+        </text>
+      </svg>
+      <dl class="trend-detail-facts">
+        <div>
+          <dt>原因</dt>
+          <dd>{{ detail.reason || "—" }}</dd>
+        </div>
+        <div>
+          <dt>警報範圍</dt>
+          <dd>
+            <ng-container *ngIf="detail.low !== null || detail.high !== null; else noLimits"
+              >下限 {{ detail.low ?? "—" }} ～ 上限 {{ detail.high ?? "—" }}
+              {{ detail.unit }}</ng-container
+            ><ng-template #noLimits>—</ng-template>
+          </dd>
+        </div>
+        <div *ngIf="trendDetailEvent as event">
+          <dt>所屬異常事件</dt>
+          <dd>
+            {{ formatTrendTime(event.start, true) }} ～
+            {{ formatTrendTime(event.end, true) }}，連續 {{ event.count }} 筆
+          </dd>
+        </div>
+      </dl>
+      <p class="trend-detail-advice">
+        <mat-icon>lightbulb</mat-icon>{{ trendDetailAdvice }}
+      </p>
+    </div>
+    <footer class="trend-detail-footer">
+      <button
+        type="button"
+        class="secondary-button"
+        (click)="stepTrendDetail(-1)"
+        [disabled]="trendDetailPosition.index <= 0"
+      >
+        <mat-icon>chevron_left</mat-icon>上一個
+      </button>
+      <div>
+        <b>{{ trendDetailPosition.index + 1 }} / {{ trendDetailPosition.total }}</b>
+      </div>
+      <button
+        type="button"
+        class="secondary-button"
+        (click)="stepTrendDetail(1)"
+        [disabled]="trendDetailPosition.index >= trendDetailPosition.total - 1"
+      >
+        下一個<mat-icon>chevron_right</mat-icon>
+      </button>
+    </footer>
+  </section>
 </div>
 
 <div
