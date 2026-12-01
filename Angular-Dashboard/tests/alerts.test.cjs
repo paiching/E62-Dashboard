@@ -204,7 +204,6 @@ const names = [
   "sendAlertNotification",
   "sendLineNotification",
   "emitAlarm",
-  "refreshAlarmLineStatus",
   "refreshTrendNotices",
 ];
 const methods = component.members.filter(

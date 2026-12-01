@@ -11,8 +11,6 @@ contextBridge.exposeInMainWorld("c62Db", {
     ipcRenderer.invoke("line:notify", { token, body, test, channels }),
   queryAlarmNotices: (token, filter) =>
     ipcRenderer.invoke("alarms:notices", { token, filter }),
-  currentLineNotifications: (token, ids) =>
-    ipcRenderer.invoke("alarms:line-status", { token, ids }),
   cleanupHistory: (token) =>
     ipcRenderer.invoke("db:cleanup-history", { token }),
   login: (username, password) =>

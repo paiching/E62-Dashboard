@@ -23,6 +23,7 @@ import {
   sensorReasonIcon,
   sensorState,
   KNOWN_CHANNEL_TYPES,
+  DEFAULT_CHANNEL_TYPE,
   SEED_TYPE_DEFAULT_LIMITS,
   typeDefaultLimits,
   typeUnit,
@@ -763,8 +764,10 @@ export class AppComponent implements OnInit, OnDestroy {
     this.showPermittedView();
     if (view === "channels") void this.runReportQuery();
     if (view === "audit") void this.runAuditQuery();
-    if (view === "alarms") void this.refreshAlarmLineStatus();
-    if (view === "trends") void this.refreshTrendNotices();
+    if (view === "trends") {
+      this.ensureTrendSelection();
+      void this.refreshTrendNotices();
+    }
     if (view === "permissions") this.selectPermissionTab(this.permissionTab);
     if (view === "settings") {
       void this.checkDatabaseConnection();
@@ -1030,7 +1033,6 @@ export class AppComponent implements OnInit, OnDestroy {
       this.alarmSnapshotReady = Boolean(this.session);
       this.syncAlarmSound();
       this.announceNewAlarms();
-      void this.refreshAlarmLineStatus();
       void this.refreshTrendNotices();
     } catch (error) {
       if (sessionToken !== this.session?.token) return;
@@ -2101,29 +2103,6 @@ export class AppComponent implements OnInit, OnDestroy {
     return 1 - this.refreshCountdown / (this.pollIntervalMs / 1000);
   }
 
-  /** LINE outcome of each current alarm, by channel id. */
-  alarmLineStatus: Record<string, LineNotice | null> = {};
-  async refreshAlarmLineStatus(): Promise<void> {
-    if (
-      !this.session ||
-      !this.db.available ||
-      this.view !== "alarms" ||
-      this.alarmMode !== "current"
-    )
-      return;
-    const token = this.session.token;
-    const ids = this.channels
-      .filter((channel) => this.state(channel) !== "ok")
-      .map((channel) => channel.id);
-    try {
-      const status = ids.length
-        ? await this.db.currentLineNotifications(token, ids)
-        : {};
-      if (this.session?.token === token) this.alarmLineStatus = status;
-    } catch {
-      // The badge just stays as it was; alarms themselves are unaffected.
-    }
-  }
   /** Tooltip text of a LINE badge. */
   lineTip(notice: LineNotice | null | undefined): string {
     if (!this.db.available) return "瀏覽器預覽不會發送 LINE 通知";
@@ -2134,10 +2113,6 @@ export class AppComponent implements OnInit, OnDestroy {
     if (notice.status === "failed")
       return `LINE 通知失敗（${time}）：${notice.message}`;
     return `LINE 通知未開啟，未發送（${time}）`;
-  }
-  /** 目前警報 shows the LINE badge only once something was sent or failed. */
-  lineNoticeShown(notice: LineNotice | null | undefined): boolean {
-    return notice?.status === "sent" || notice?.status === "failed";
   }
   lineLabel(notice: LineNotice | null | undefined): string {
     if (notice?.status === "sent") return "已通知";
@@ -2165,7 +2140,6 @@ export class AppComponent implements OnInit, OnDestroy {
   setAlarmMode(mode: "current" | "history"): void {
     if (this.alarmMode === mode) return;
     this.alarmMode = mode;
-    if (mode === "current") void this.refreshAlarmLineStatus();
     if (mode === "history") {
       if (!this.alarmHistoryFrom)
         this.setAlarmHistoryRange(
@@ -2353,7 +2327,7 @@ export class AppComponent implements OnInit, OnDestroy {
   openSensorTrend(channel: SensorChannel): void {
     if (!this.canOpenAlarmInTrend || this.limitsSaving) return;
     this.selectedSensor = null;
-    this.selectedTrendIds = [channel.id];
+    this.chartChannelAlone(channel.id);
     this.trendMode = "live";
     this.trendMessage = "";
     this.navigate("trends");
@@ -2371,7 +2345,7 @@ export class AppComponent implements OnInit, OnDestroy {
   openAlarmInTrend(row: AlarmHistoryRow): void {
     if (!this.canOpenAlarmInTrend) return;
     const margin = 30 * 60_000;
-    this.selectedTrendIds = [row.id];
+    this.chartChannelAlone(row.id);
     this.trendMode = "history";
     this.trendRange = "custom";
     this.trendFrom = this.toLocalInput(new Date(Date.parse(row.start) - margin));
@@ -2784,10 +2758,74 @@ export class AppComponent implements OnInit, OnDestroy {
     return date ? `${date} ${isEnd ? "23:59:59" : "00:00:00"}` : "";
   }
 
+  /**
+   * The chart shows one measurement type at a time (溫度, 濕度...), since each
+   * has its own unit and scale. Each type keeps its own channel selection.
+   */
+  trendType = DEFAULT_CHANNEL_TYPE;
+  private trendSelections: Record<string, string[]> = {};
+  /** Types the channels report, in the order they first appear. */
+  get trendTypes(): Array<{ type: string; label: string; count: number }> {
+    const counts = new Map<string, number>();
+    for (const channel of this.channels) {
+      const type = channelType(channel);
+      counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+    return [...counts].map(([type, count]) => ({
+      type,
+      label: channelTypeLabel(type),
+      count,
+    }));
+  }
+  /** The chosen type, or the first one present when it has no channels. */
+  get activeTrendType(): string {
+    const types = this.trendTypes;
+    return types.some((item) => item.type === this.trendType)
+      ? this.trendType
+      : (types[0]?.type ?? DEFAULT_CHANNEL_TYPE);
+  }
+  get trendTypeLabel(): string {
+    return channelTypeLabel(this.activeTrendType);
+  }
+  get trendUnit(): string {
+    const first = this.selectedTrendChannels[0];
+    return first ? this.unit(first) : typeUnit(this.activeTrendType);
+  }
+  setTrendType(type: string): void {
+    if (type === this.activeTrendType) return;
+    this.trendSelections[this.activeTrendType] = [...this.selectedTrendIds];
+    this.trendType = type;
+    this.selectedTrendIds = this.trendSelections[type] ?? [];
+    this.ensureTrendSelection();
+    this.onTrendSelectionChange();
+  }
+  /** Keeps only channels of the shown type; an empty choice gets the first 4. */
+  private ensureTrendSelection(): void {
+    const type = this.activeTrendType;
+    const ofType = (id: string) =>
+      this.channels.some((channel) => channel.id === id && channelType(channel) === type);
+    this.selectedTrendIds = this.selectedTrendIds.filter(ofType);
+    if (!this.selectedTrendIds.length)
+      this.selectedTrendIds = this.channels
+        .filter((channel) => channelType(channel) === type)
+        .slice(0, 4)
+        .map((channel) => channel.id);
+  }
+  /** Shows a channel's own type before charting it alone. */
+  private chartChannelAlone(id: string): void {
+    const channel = this.channels.find((item) => item.id === id);
+    if (channel && channelType(channel) !== this.activeTrendType) {
+      this.trendSelections[this.activeTrendType] = [...this.selectedTrendIds];
+      this.trendType = channelType(channel);
+    }
+    this.selectedTrendIds = [id];
+  }
   get trendChannels(): SensorChannel[] {
     const text = this.trendQuery.trim().toLocaleLowerCase("zh-TW");
+    const type = this.activeTrendType;
     return this.channels.filter(
       (channel) =>
+        channelType(channel) === type &&
         (!text ||
           `CH${channel.id} ${channel.name}`
             .toLocaleLowerCase("zh-TW")
@@ -2797,9 +2835,13 @@ export class AppComponent implements OnInit, OnDestroy {
     );
   }
   get selectedTrendChannels(): SensorChannel[] {
+    const type = this.activeTrendType;
     return this.selectedTrendIds
       .map((id) => this.channels.find((channel) => channel.id === id))
-      .filter((item): item is SensorChannel => Boolean(item));
+      .filter(
+        (item): item is SensorChannel =>
+          Boolean(item) && channelType(item as SensorChannel) === type,
+      );
   }
   /** The 選擇通道 dropdown. */
   trendPickerOpen = false;
@@ -2912,7 +2954,9 @@ export class AppComponent implements OnInit, OnDestroy {
   autoSelectTrends(): void {
     const rank = (channel: SensorChannel) =>
       ({ alarm: 0, error: 1, ok: 2 })[this.state(channel)];
-    this.selectedTrendIds = [...this.channels]
+    const type = this.activeTrendType;
+    this.selectedTrendIds = this.channels
+      .filter((channel) => channelType(channel) === type)
       .sort((a, b) => rank(a) - rank(b))
       .slice(0, 8)
       .map((channel) => channel.id);
@@ -3940,7 +3984,6 @@ export class AppComponent implements OnInit, OnDestroy {
       this.sendAlertNotification(body),
       this.sendLineNotification(body, false, channels),
     ]);
-    if (channels.length) void this.refreshAlarmLineStatus();
     this.alertMessage = results
       .filter((result) => result.status === "rejected")
       .map((result) =>

@@ -246,10 +246,6 @@ interface C62DatabaseBridge {
     test?: boolean,
     channels?: Array<{ id: string; state: string }>,
   ): Promise<{ sent: boolean; skipped?: boolean; message: string }>;
-  currentLineNotifications?(
-    token: string,
-    ids: string[],
-  ): Promise<Record<string, LineNotice | null>>;
   queryAlarmNotices?(
     token: string,
     filter: { ids: string[]; from: string; to: string },
@@ -370,10 +366,6 @@ export class DatabaseService {
     filter: { ids: string[]; from: string; to: string },
   ) {
     return (await window.c62Db?.queryAlarmNotices?.(token, filter)) ?? {};
-  }
-  /** Older desktop builds lack this; the page then shows no LINE status. */
-  async currentLineNotifications(token: string, ids: string[]) {
-    return (await window.c62Db?.currentLineNotifications?.(token, ids)) ?? {};
   }
   notify(token: string, body: string, test = false) {
     return window.c62Db?.notify(token, body, test);

@@ -2552,3 +2552,49 @@ section.trend-workspace {
   font-size: 15px;
   flex-basis: 15px;
 }
+
+/* 趨勢圖：量測類型切換（溫度／濕度） */
+.trend-type-tabs {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.trend-type-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: #f5f8fb;
+  color: var(--muted);
+  padding: 6px 14px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 800;
+  white-space: nowrap;
+}
+.trend-type-tabs button.active {
+  background: var(--nav);
+  color: #fff;
+}
+.trend-type-tabs button b {
+  border-radius: 999px;
+  padding: 0 6px;
+  background: rgba(100, 120, 143, 0.15);
+  font-size: calc(11px * var(--font-scale));
+}
+.trend-type-tabs button.active b {
+  background: rgba(255, 255, 255, 0.2);
+}
+.trend-picker-types {
+  flex: none;
+  align-self: flex-start;
+  margin: 0 16px 10px;
+}
+/* Only the list scrolls; the header, tabs and filters keep their height. */
+.trend-picker-panel > :not(.trend-picker-list) {
+  flex: none;
+}
+.trend-chart-heading {
+  gap: 12px;
+  flex-wrap: wrap;
+}

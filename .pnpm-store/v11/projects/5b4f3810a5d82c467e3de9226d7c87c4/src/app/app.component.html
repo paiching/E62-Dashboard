@@ -568,7 +568,7 @@
               <header>
                 <mat-icon>monitor_heart</mat-icon>
                 <div>
-                  <span>通道（查詢數量上限為 8 個）</span>
+                  <span>{{ trendTypeLabel }}通道（查詢數量上限為 8 個）</span>
                   <b>{{ trendPickerSummary }}</b>
                 </div>
                 <button
@@ -588,6 +588,23 @@
                   <mat-icon>close</mat-icon>
                 </button>
               </header>
+              <div
+                class="trend-type-tabs trend-picker-types"
+                role="tablist"
+                aria-label="量測類型"
+                *ngIf="trendTypes.length > 1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  *ngFor="let item of trendTypes"
+                  [class.active]="item.type === activeTrendType"
+                  [attr.aria-selected]="item.type === activeTrendType"
+                  (click)="setTrendType(item.type)"
+                >
+                  {{ item.label }}<b>{{ item.count }}</b>
+                </button>
+              </div>
               <div class="trend-picker-filters">
                 <input
                   #trendPickerSearch
@@ -647,7 +664,8 @@
                 <mat-icon>trending_up</mat-icon>
                 <div>
                   <h3>
-                    {{ trendMode === "history" ? "PV 歷史溫度" : "PV 即時溫度" }}
+                    PV {{ trendMode === "history" ? "歷史" : "即時"
+                    }}{{ trendTypeLabel }}
                   </h3>
                   <p>
                     {{ selectedTrendChannels.length }} 個通道比較<ng-container
@@ -657,6 +675,23 @@
                     >
                   </p>
                 </div>
+              </div>
+              <div
+                class="trend-type-tabs"
+                role="tablist"
+                aria-label="量測類型"
+                *ngIf="trendTypes.length > 1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  *ngFor="let item of trendTypes"
+                  [class.active]="item.type === activeTrendType"
+                  [attr.aria-selected]="item.type === activeTrendType"
+                  (click)="setTrendType(item.type)"
+                >
+                  {{ item.label }}
+                </button>
               </div>
               <div class="trend-abnormal-summary">
                 <span class="is-alarm"
@@ -838,7 +873,7 @@
                       text-anchor="end"
                       [style.fill]="seriesColors[index]"
                     >
-                      {{ latest.value | number: "1.1-1" }} °C
+                      {{ latest.value | number: "1.1-1" }} {{ trendUnit }}
                     </text>
                   </ng-container>
                 </g>
@@ -857,7 +892,7 @@
                   "
                   text-anchor="middle"
                 >
-                  溫度 (°C)
+                  {{ trendTypeLabel }}{{ trendUnit ? " (" + trendUnit + ")" : "" }}
                 </text>
                 <circle
                   *ngIf="trendHover as hover"
@@ -1492,14 +1527,6 @@
               <span class="status-badge" [ngClass]="state(channel)">{{
                 statusLabel(state(channel))
               }}</span
-              ><ng-container *ngIf="lineNoticeShown(alarmLineStatus[channel.id])"
-                ><ng-container
-                  *ngTemplateOutlet="
-                    lineBadge;
-                    context: { $implicit: alarmLineStatus[channel.id], full: true }
-                  "
-                ></ng-container
-              ></ng-container
               ><ng-container
                 *ngTemplateOutlet="
                   releaseBadge;
@@ -1521,14 +1548,6 @@
               <span class="status-badge" [ngClass]="underlyingState(channel)">{{
                 statusLabel(underlyingState(channel))
               }}</span
-              ><ng-container *ngIf="lineNoticeShown(alarmLineStatus[channel.id])"
-                ><ng-container
-                  *ngTemplateOutlet="
-                    lineBadge;
-                    context: { $implicit: alarmLineStatus[channel.id], full: true }
-                  "
-                ></ng-container
-              ></ng-container
               ><ng-container
                 *ngTemplateOutlet="
                   releaseBadge;

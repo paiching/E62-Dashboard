@@ -114,52 +114,46 @@ test("rejects bad ranges and accounts without the permission", () => {
 
 test("records LINE pushes per channel and matches them to alarms", () => {
   const fresh = db.login("admin", "SGS@1234").session.token;
+  const history = () =>
+    db.queryAlarmHistory(fresh, {
+      from: new Date(Date.now() - 60_000).toISOString(),
+      to: new Date(Date.now() + 60_000).toISOString(),
+      query: "檢體",
+    }).rows[0];
   // CH5 goes abnormal now and stays so.
   db.ingestSnapshotAuthorized(fresh, {
     channels: [{ id: "5", name: "檢體冰箱", pv: 5, sv: 5, st: 0, history: [] }],
   });
-  const hot = () =>
-    db.ingestSnapshotAuthorized(fresh, {
-      channels: [{ id: "5", name: "檢體冰箱", pv: 12, sv: 5, st: 0, history: [] }],
-    });
-  hot();
-  assert.deepEqual(db.currentLineNotifications(fresh, ["5"]), { 5: null });
+  db.ingestSnapshotAuthorized(fresh, {
+    channels: [{ id: "5", name: "檢體冰箱", pv: 12, sv: 5, st: 0, history: [] }],
+  });
+  assert.equal(history().line, null);
   // A failed push, then a successful one: success wins.
   db.recordLineNotifications(fresh, [{ id: "5", state: "alarm" }], {
     sent: false,
     message: "驗證失敗",
   });
-  assert.equal(db.currentLineNotifications(fresh, ["5"])["5"].status, "failed");
+  assert.equal(history().line.status, "failed");
   db.recordLineNotifications(fresh, [{ id: "5", state: "alarm" }], {
     sent: true,
     message: "已送出至 1 個 LINE 對象",
   });
-  hot();
-  const current = db.currentLineNotifications(fresh, ["5"])["5"];
-  assert.equal(current.status, "sent");
-  assert.equal(current.message, "已送出至 1 個 LINE 對象");
-  const history = db.queryAlarmHistory(fresh, {
-    from: new Date(Date.now() - 60_000).toISOString(),
-    to: new Date(Date.now() + 60_000).toISOString(),
-    query: "檢體",
-  });
-  assert.equal(history.rows[0].line.status, "sent");
+  assert.equal(history().line.status, "sent");
+  assert.equal(history().line.message, "已送出至 1 個 LINE 對象");
   // Earlier events had no push.
   assert.equal(all().rows.find((row) => row.id === "1").line, null);
-
-  // Recovery ends the episode; the next alarm starts without a notice.
-  db.ingestSnapshotAuthorized(fresh, {
-    channels: [{ id: "5", name: "檢體冰箱", pv: 5, sv: 5, st: 0, history: [] }],
-  });
-  hot();
-  assert.equal(db.currentLineNotifications(fresh, ["5"])["5"], null);
   // LINE turned off is recorded as "off", not as a failure.
-  db.recordLineNotifications(fresh, [{ id: "5", state: "alarm" }], {
+  db.recordLineNotifications(fresh, [{ id: "56", state: "alarm" }], {
     sent: false,
     skipped: true,
     message: "LINE 通知已關閉",
   });
-  assert.equal(db.currentLineNotifications(fresh, ["5"])["5"].status, "off");
+  const off = db.queryAlarmNotices(fresh, {
+    ids: ["56"],
+    from: new Date(Date.now() - 60_000).toISOString(),
+    to: new Date(Date.now() + 60_000).toISOString(),
+  });
+  assert.equal(off["56"].lines[0].status, "off");
   // Without a session nothing is recorded.
   assert.equal(db.recordLineNotifications("bad", [{ id: "5" }], { sent: true }), 0);
 });
@@ -191,32 +185,6 @@ test("lists LINE pushes and releases of charted channels in a range", () => {
   });
   assert.deepEqual(earlier["6"], { lines: [], releases: [] });
   assert.deepEqual(db.queryAlarmNotices(fresh, { ids: ["6"], from: to, to: from }), {});
-});
-
-test("LINE is pushed once per alarm, when it first appears", () => {
-  const fresh = db.login("admin", "SGS@1234").session.token;
-  // Readings are stamped around now, apart from the pushes (stamped now).
-  const now = Date.now();
-  const reading = (pv, st, offset) => {
-    const time = new Date(now + offset).toISOString();
-    db.ingestSnapshotAuthorized(fresh, {
-      time,
-      channels: [{ id: "7", name: "疫苗櫃", pv, sv: 5, st, time, history: [] }],
-    });
-  };
-  reading(5, 0, -4000);
-  reading(12, 0, -3000);
-  const alarm = [{ id: "7", state: "alarm" }];
-  assert.deepEqual(db.channelsToNotify(alarm), alarm, "new alarm is notified");
-  db.recordLineNotifications(fresh, alarm, { sent: true, message: "ok" });
-  // Same alarm, even after turning into a fault: no second push.
-  reading(null, 2, 1000);
-  assert.deepEqual(db.channelsToNotify([{ id: "7", state: "error" }]), []);
-  // A failed push does not count; it may be tried again.
-  reading(5, 0, 2000);
-  reading(13, 0, 3000);
-  db.recordLineNotifications(fresh, alarm, { sent: false, message: "驗證失敗" });
-  assert.equal(db.channelsToNotify(alarm).length, 1);
 });
 
 test("later parts of the same alarm carry no LINE or release of their own", () => {

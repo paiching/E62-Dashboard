@@ -58,6 +58,8 @@ function initializeDatabase(userDataPath, forceMockMode = false) {
     CREATE INDEX IF NOT EXISTS idx_readings_recorded ON sensor_readings(recorded_at DESC);
     CREATE INDEX IF NOT EXISTS idx_readings_channel_time ON sensor_readings(channel_id,recorded_at DESC);
     CREATE INDEX IF NOT EXISTS idx_readings_state_time ON sensor_readings(state,recorded_at DESC);
+    -- Built by an earlier version for lookups that were removed; it only slowed writes.
+    DROP INDEX IF EXISTS idx_readings_channel_state_time;
     CREATE TABLE IF NOT EXISTS alarm_releases(id INTEGER PRIMARY KEY AUTOINCREMENT,channel_id TEXT NOT NULL,alarm_reason TEXT,release_reason TEXT NOT NULL,username TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',released_at TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,cleared_at TEXT);
     CREATE INDEX IF NOT EXISTS idx_alarm_releases_active ON alarm_releases(channel_id,active);
     CREATE TABLE IF NOT EXISTS alarm_latches(channel_id TEXT PRIMARY KEY,alarm_reason TEXT NOT NULL,latched_at TEXT NOT NULL);
@@ -2127,39 +2129,6 @@ function queryAlarmNotices(token, filter = {}) {
   return result;
 }
 /**
- * Channels whose current alarm has not been pushed to LINE yet. An alarm is
- * notified once, when it first appears; a restart or a change between 警報 and
- * 異常 within the same alarm does not notify again.
- */
-function channelsToNotify(channels) {
-  if (!Array.isArray(channels)) return [];
-  const lastNormal = database.prepare(
-    "SELECT recorded_at FROM sensor_readings WHERE channel_id=? AND state='ok' ORDER BY recorded_at DESC LIMIT 1",
-  );
-  const sent = database.prepare(
-    "SELECT 1 FROM line_notifications WHERE channel_id=? AND status='sent' AND sent_at>=? LIMIT 1",
-  );
-  return channels.filter((channel) => {
-    const id = String(channel?.id ?? "").trim();
-    if (!id) return false;
-    return !sent.get(id, lastNormal.get(id)?.recorded_at ?? "");
-  });
-}
-/** LINE outcome of each channel's current abnormal episode. */
-function currentLineNotifications(token, ids) {
-  requireSession(token, "alarms.view");
-  const lastNormal = database.prepare(
-    "SELECT recorded_at FROM sensor_readings WHERE channel_id=? AND state='ok' ORDER BY recorded_at DESC LIMIT 1",
-  );
-  const until = new Date(Date.now() + 86_400_000).toISOString();
-  const result = {};
-  for (const id of (Array.isArray(ids) ? ids : []).slice(0, 500).map(String)) {
-    const since = lastNormal.get(id)?.recorded_at ?? "";
-    result[id] = lineNotificationBetween(id, since, until);
-  }
-  return result;
-}
-/**
  * Past alarms and faults between two times. Consecutive abnormal readings of
  * one channel in the same state form one event (gaps-and-islands), with any
  * release made while it lasted.
@@ -2907,9 +2876,7 @@ const exported = {
   queryTrendHistory,
   queryAlarmHistory,
   recordLineNotifications,
-  currentLineNotifications,
   queryAlarmNotices,
-  channelsToNotify,
   exportReport,
   queryAuditLog,
   exportAuditLog,
