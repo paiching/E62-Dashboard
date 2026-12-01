@@ -358,17 +358,24 @@
               *ngFor="let channel of visibleSensors"
               class="sensor-card"
               [ngClass]="state(channel)"
+              [class.is-openable]="can('sensor.detail')"
+              [attr.role]="can('sensor.detail') ? 'button' : null"
+              [attr.tabindex]="can('sensor.detail') ? 0 : null"
+              [attr.aria-label]="
+                can('sensor.detail') ? '開啟 ' + channel.name + ' 的設定' : null
+              "
+              (click)="can('sensor.detail') && openSensor(channel)"
+              (keydown.enter)="can('sensor.detail') && openSensor(channel)"
+              (keydown.space)="
+                $event.preventDefault(); can('sensor.detail') && openSensor(channel)
+              "
             >
               <div class="sensor-card-heading">
                 <div>
                   <span>CH{{ channel.id }}</span
-                  ><button
-                    class="sensor-name-button"
-                    (click)="openSensor(channel)"
-                    [disabled]="!can('sensor.detail')"
-                  >
-                    {{ channel.name }}
-                  </button>
+                  ><b class="sensor-card-name" [title]="channel.name">{{
+                    channel.name
+                  }}</b>
                 </div>
                 <aside class="sensor-status-block">
                   <mat-icon
@@ -388,34 +395,42 @@
                 ><span>{{ unit(channel) }}</span>
               </div>
               <div class="sensor-range">
-                <span>{{
-                  channel.limit_source === "custom" ? "個別設定" : "預設值"
-                }}</span
+                <span
+                  >正常值範圍<small *ngIf="channel.limit_source === 'custom'"
+                    >個別</small
+                  ></span
                 ><b
                   >{{ formatValue(channel.web_lo) }} ～
                   {{ formatValue(channel.web_hi) }} {{ unit(channel) }}</b
                 >
               </div>
               <div class="sensor-card-footer">
-                <span>SV {{ formatValue(channel.sv) }} {{ unit(channel) }}</span
-                ><time>{{ formatRelativeTime(channel.time) }}</time>
+                <time>{{ formatRelativeTime(channel.time) }}</time>
               </div>
               <div
                 class="sensor-card-details"
                 *ngIf="displayMode !== 'compact'"
               >
                 <div>
-                  <span>歷史最低</span><b>{{ formatValue(channel.min) }} {{ unit(channel) }}</b>
+                  <span>Min</span><b>{{ formatValue(channel.min) }} {{ unit(channel) }}</b>
                 </div>
                 <div>
-                  <span>歷史平均</span><b>{{ formatValue(channel.avg) }} {{ unit(channel) }}</b>
+                  <span>Avg</span><b>{{ formatValue(channel.avg) }} {{ unit(channel) }}</b>
                 </div>
                 <div>
-                  <span>歷史最高</span><b>{{ formatValue(channel.max) }} {{ unit(channel) }}</b>
+                  <span>Max</span><b>{{ formatValue(channel.max) }} {{ unit(channel) }}</b>
                 </div>
-                <div>
-                  <span>筆數</span><b>{{ channel.count }}</b>
-                </div>
+                <button
+                  type="button"
+                  class="stats-window-hint"
+                  (click)="$event.stopPropagation()"
+                  (keydown.enter)="$event.stopPropagation()"
+                  (keydown.space)="$event.stopPropagation()"
+                  [attr.data-tip]="statsWindowHint(channel)"
+                  [attr.aria-label]="statsWindowHint(channel)"
+                >
+                  <mat-icon>schedule</mat-icon>
+                </button>
               </div>
             </article>
             <div class="empty-state" *ngIf="!visibleSensors.length">
@@ -750,6 +765,154 @@
               </button>
             </div>
           </footer>
+          </ng-container>
+        </section>
+      </ng-container>
+
+      <ng-container *ngIf="view === 'audit' && canView('audit')">
+        <div
+          class="permission-save-message"
+          [class.is-error]="auditFailed"
+          *ngIf="auditMessage"
+        >
+          {{ auditMessage }}
+        </div>
+        <section class="panel table-panel audit-panel">
+          <div class="channel-toolbar audit-toolbar">
+            <div class="channel-toolbar-summary" *ngIf="can('audit.table')">
+              <b>{{ auditTotal }} 筆操作紀錄</b><span>由新到舊</span>
+            </div>
+            <div class="channel-filters audit-filters">
+              <ng-container *ngIf="can('audit.filter')"
+                ><input
+                  type="search"
+                  [(ngModel)]="auditQuery"
+                  (keyup.enter)="searchAudit()"
+                  placeholder="搜尋帳號、操作、對象或內容"
+                  aria-label="關鍵字" /><select
+                  [(ngModel)]="auditCategory"
+                  (ngModelChange)="searchAudit()"
+                  aria-label="類別"
+                >
+                  <option value="all">全部類別</option>
+                  <option *ngFor="let item of auditCategories" [value]="item">
+                    {{ item }}
+                  </option></select
+                ><select
+                  [(ngModel)]="auditResult"
+                  (ngModelChange)="searchAudit()"
+                  aria-label="結果"
+                >
+                  <option value="all">全部結果</option>
+                  <option value="success">成功</option>
+                  <option value="failure">失敗</option></select
+                ><label
+                  >開始時間<input
+                    type="datetime-local"
+                    [(ngModel)]="auditFrom"
+                    (change)="onAuditTimeChange()" /></label
+                ><label
+                  >結束時間<input
+                    type="datetime-local"
+                    [(ngModel)]="auditTo"
+                    (change)="onAuditTimeChange()" /></label
+                ><button class="filter-reset" (click)="searchAudit()">
+                  <mat-icon>search</mat-icon>搜尋</button
+                ><button class="filter-reset" (click)="resetAuditFilter()">
+                  <mat-icon>restart_alt</mat-icon>清除</button
+              ></ng-container
+              ><button
+                class="excel-export"
+                *ngIf="can('audit.export')"
+                (click)="exportAuditReport()"
+                [disabled]="auditExporting || !auditTotal"
+              >
+                <mat-icon>download</mat-icon>匯出報告
+              </button>
+            </div>
+          </div>
+          <div class="audit-ranges" *ngIf="can('audit.filter')">
+            <span>快速時間段</span>
+            <button
+              type="button"
+              *ngFor="let range of auditRanges"
+              [class.active]="auditRange === range.key"
+              (click)="setAuditRange(range.key)"
+            >
+              {{ range.label }}
+            </button>
+          </div>
+          <ng-container *ngIf="can('audit.table')">
+            <div class="table-scroll">
+              <table class="audit-table">
+                <thead>
+                  <tr>
+                    <th>時間</th>
+                    <th>帳號</th>
+                    <th>類別</th>
+                    <th>操作</th>
+                    <th>對象</th>
+                    <th>內容</th>
+                    <th>結果</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr *ngFor="let row of auditRows">
+                    <td>{{ formatDateTime(row.time) }}</td>
+                    <td>
+                      <b>{{ row.username || "—" }}</b>
+                      <small *ngIf="row.displayName">{{
+                        row.displayName
+                      }}</small>
+                    </td>
+                    <td><span class="audit-category">{{ row.category }}</span></td>
+                    <td>{{ row.action }}</td>
+                    <td class="audit-text">{{ row.target || "—" }}</td>
+                    <td class="audit-text">{{ row.detail || "—" }}</td>
+                    <td>
+                      <span
+                        class="status-badge"
+                        [ngClass]="row.result === 'failure' ? 'alarm' : 'ok'"
+                        >{{ row.result === "failure" ? "失敗" : "成功" }}</span
+                      >
+                    </td>
+                  </tr>
+                  <tr *ngIf="!auditRows.length && !auditLoading">
+                    <td colspan="7" class="table-empty">
+                      沒有符合條件的操作紀錄
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <footer class="table-pagination">
+              <label
+                >每頁<select
+                  [(ngModel)]="auditPageSize"
+                  (ngModelChange)="searchAudit()"
+                >
+                  <option *ngFor="let size of pageSizes" [ngValue]="size">
+                    {{ size }} 筆
+                  </option>
+                </select></label
+              ><span>{{ auditRows.length }} / {{ auditTotal }}</span>
+              <div>
+                <button
+                  (click)="changeAuditPage(auditPage - 1)"
+                  [disabled]="auditPage <= 1"
+                  aria-label="上一頁"
+                >
+                  <mat-icon>chevron_left</mat-icon></button
+                ><b>第 {{ auditPage }} / {{ auditPageCount }} 頁</b
+                ><button
+                  (click)="changeAuditPage(auditPage + 1)"
+                  [disabled]="auditPage >= auditPageCount"
+                  aria-label="下一頁"
+                >
+                  <mat-icon>chevron_right</mat-icon>
+                </button>
+              </div>
+            </footer>
           </ng-container>
         </section>
       </ng-container>

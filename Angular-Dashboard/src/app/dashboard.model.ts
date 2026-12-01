@@ -4,6 +4,7 @@ export type ViewKey =
   | "channels"
   | "alarms"
   | "permissions"
+  | "audit"
   | "account"
   | "settings"
   | "help";

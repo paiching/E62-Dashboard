@@ -43,6 +43,10 @@ contextBridge.exposeInMainWorld("c62Db", {
     ipcRenderer.invoke("reports:query", { token, filter }),
   exportReport: (token, filter) =>
     ipcRenderer.invoke("reports:export", { token, filter }),
+  queryAuditLog: (token, filter) =>
+    ipcRenderer.invoke("audit:query", { token, filter }),
+  exportAuditLog: (token, filter) =>
+    ipcRenderer.invoke("audit:export", { token, filter }),
   listUsers: (token) => ipcRenderer.invoke("users:list", token),
   saveUser: (token, user) => ipcRenderer.invoke("users:save", { token, user }),
   deleteUser: (token, id) => ipcRenderer.invoke("users:delete", { token, id }),

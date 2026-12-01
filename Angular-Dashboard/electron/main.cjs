@@ -107,6 +107,12 @@ function registerIpc() {
   ipcMain.handle("reports:export", (_event, input) =>
     db.exportReport(input.token, input.filter, mainWindow, dialog),
   );
+  ipcMain.handle("audit:query", (_event, input) =>
+    db.queryAuditLog(input.token, input.filter),
+  );
+  ipcMain.handle("audit:export", (_event, input) =>
+    db.exportAuditLog(input.token, input.filter, mainWindow, dialog),
+  );
   ipcMain.handle("users:list", (_event, token) => db.listUsers(token));
   ipcMain.handle("users:save", (_event, input) =>
     db.saveUser(input.token, input.user),

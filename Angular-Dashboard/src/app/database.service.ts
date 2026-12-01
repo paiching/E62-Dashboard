@@ -55,6 +55,34 @@ export interface ReportResult {
   limit: number;
   offset: number;
 }
+export interface AuditFilter {
+  query?: string;
+  category?: string;
+  result?: string;
+  /** ISO timestamps. */
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+export interface AuditRow {
+  id: number;
+  time: string;
+  username: string;
+  displayName: string;
+  category: string;
+  action: string;
+  target: string;
+  detail: string;
+  result: "success" | "failure";
+}
+export interface AuditResult {
+  rows: AuditRow[];
+  total: number;
+  limit: number;
+  offset: number;
+  categories?: string[];
+}
 /** The channel secret itself never leaves the main process. */
 export interface LineSettings {
   enabled: boolean;
@@ -188,6 +216,11 @@ interface C62DatabaseBridge {
     token: string,
     filter: ReportFilter,
   ): Promise<{ canceled: boolean; filePath?: string; rowCount?: number }>;
+  queryAuditLog?(token: string, filter: AuditFilter): Promise<AuditResult>;
+  exportAuditLog?(
+    token: string,
+    filter: AuditFilter,
+  ): Promise<{ canceled: boolean; filePath?: string; rowCount?: number }>;
   listUsers(token: string): Promise<LocalAccount[]>;
   saveUser(token: string, user: LocalAccount): Promise<LocalAccount[]>;
   deleteUser(token: string, id: number): Promise<LocalAccount[]>;
@@ -298,6 +331,16 @@ export class DatabaseService {
   }
   exportReport(token: string, filter: ReportFilter) {
     return window.c62Db?.exportReport(token, filter);
+  }
+  queryAuditLog(token: string, filter: AuditFilter) {
+    if (!window.c62Db?.queryAuditLog)
+      throw new Error("桌面連線模組版本過舊，請重新啟動桌面程式");
+    return window.c62Db.queryAuditLog(token, filter);
+  }
+  exportAuditLog(token: string, filter: AuditFilter) {
+    if (!window.c62Db?.exportAuditLog)
+      throw new Error("桌面連線模組版本過舊，請重新啟動桌面程式");
+    return window.c62Db.exportAuditLog(token, filter);
   }
   listUsers(token: string) {
     return window.c62Db?.listUsers(token);

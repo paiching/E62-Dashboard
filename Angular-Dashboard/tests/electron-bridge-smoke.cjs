@@ -43,7 +43,7 @@ app.on("browser-window-created", (_event, window) => {
         const fill=(input,value)=>{input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));};
         fill(username,'admin');fill(password,'SGS@1234');
         document.querySelector('.login-submit').click();
-        (await waitFor(()=>document.querySelector('.sensor-name-button'))).click();
+        (await waitFor(()=>document.querySelector('.sensor-card.is-openable'))).click();
         const low=await waitFor(()=>document.querySelector('.sensor-settings-form input'));
         const high=document.querySelectorAll('.sensor-settings-form input')[1];
         if(low.disabled||high.disabled)throw new Error('Actual Angular inputs are disabled: '+document.querySelector('.sensor-settings-form').textContent);

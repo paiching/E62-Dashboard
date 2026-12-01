@@ -24,6 +24,7 @@ const names = [
   "playAlertSound",
   "saveSoundInterval",
   "logout",
+  "recordPreviewAudit",
 ];
 const members = component.members.filter(
   (node) =>
@@ -74,6 +75,7 @@ function setup() {
     audioGeneration: 0,
     alarmTracker: { reset() {} },
     db: { available: false },
+    previewAuditLog: [],
   });
   const realPlay = subject.playAlertSound.bind(subject);
   subject.playAlertSound = async () => {

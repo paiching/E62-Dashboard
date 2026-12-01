@@ -50,6 +50,11 @@
       ] }
     ] }
   ] },
+  { "code": "audit.view", "label": "操作紀錄", "type": "menu", "icon": "history", "children": [
+    { "code": "audit.filter", "label": "查詢條件", "type": "card" },
+    { "code": "audit.table", "label": "操作紀錄表", "type": "card" },
+    { "code": "audit.export", "label": "匯出報告", "type": "action" }
+  ] },
   { "code": "settings.manage", "label": "設定", "type": "menu", "icon": "settings", "children": [
     { "code": "settings.layout", "label": "調整卡片排列", "type": "action" },
     { "code": "settings.theme", "label": "主題設定", "type": "tab", "children": [

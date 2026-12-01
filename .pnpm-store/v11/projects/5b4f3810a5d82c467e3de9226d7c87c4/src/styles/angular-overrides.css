@@ -1361,3 +1361,155 @@ button {
   color: var(--blue);
   font-size: calc(14px * var(--font-scale));
 }
+.sensor-range span small {
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e5eff9;
+  color: var(--blue);
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 800;
+}
+.sensor-card-footer {
+  justify-content: flex-end;
+}
+.sensor-card-details {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: center;
+}
+.stats-window-hint {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+.stats-window-hint .mat-icon {
+  width: 17px;
+  height: 17px;
+  flex-basis: 17px;
+}
+.stats-window-hint:hover,
+.stats-window-hint:focus-visible {
+  background: #e9f0f7;
+  color: var(--blue);
+  outline: none;
+}
+/* Tooltip; opens to the left so it stays inside the card's right edge. */
+.stats-window-hint::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 10;
+  width: max-content;
+  max-width: 220px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--nav);
+  color: #fff;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 6px 18px rgba(5, 16, 29, 0.25);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s;
+  pointer-events: none;
+}
+.stats-window-hint:hover::after,
+.stats-window-hint:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+.sensor-card-name {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sensor-card.is-openable {
+  cursor: pointer;
+}
+.sensor-card.is-openable:focus-visible {
+  outline: 3px solid #2364aa55;
+  outline-offset: 2px;
+}
+
+/* 操作紀錄 */
+@media (min-width: 541px) {
+  .audit-filters > input[type="search"] {
+    width: 230px;
+  }
+}
+.audit-filters label input {
+  min-width: 0;
+  max-width: 100%;
+}
+.audit-ranges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 800;
+}
+.audit-ranges span {
+  margin-right: 4px;
+}
+.audit-ranges button {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #f5f8fb;
+  color: var(--muted);
+  padding: 6px 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.audit-ranges button.active {
+  background: var(--nav);
+  border-color: var(--nav);
+  color: #fff;
+}
+.audit-table td {
+  vertical-align: top;
+}
+.audit-table td small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+.audit-text {
+  min-width: 140px;
+  max-width: 320px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.audit-category {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: #e5eff9;
+  color: var(--blue);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 900;
+  white-space: nowrap;
+}

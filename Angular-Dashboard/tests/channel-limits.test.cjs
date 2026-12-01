@@ -288,6 +288,7 @@ const names = [
   "saveSensorLimits",
   "saveDefaultLimits",
   "refreshData",
+  "alignedRefreshAt",
   "isLiveMode",
   "announceNewAlarms",
   "limitAlarmSnapshot",

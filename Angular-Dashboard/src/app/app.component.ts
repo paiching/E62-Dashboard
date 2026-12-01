@@ -38,6 +38,8 @@ import {
   AccountRole,
   DatabaseMenu,
   DatabaseService,
+  AuditFilter,
+  AuditRow,
   LineSettings,
   ReportFilter,
   ReportRow,
@@ -117,6 +119,7 @@ interface NavItem {
 }
 
 type PermissionTab = "accounts" | "roles";
+type AuditRange = "today" | "7d" | "30d" | "all";
 type SettingsTab = "theme" | "data" | "database" | "alarm" | "notification";
 /** Card ids per column for each settings tab that has been rearranged. */
 type CardLayouts = Partial<Record<SettingsTab, string[][]>>;
@@ -152,6 +155,7 @@ export class AppComponent implements OnInit, OnDestroy {
     { key: "channels", label: "報表資料", icon: "table_view" },
     { key: "alarms", label: "警報中心", icon: "notifications_active" },
     { key: "permissions", label: "帳號權限", icon: "verified_user" },
+    { key: "audit", label: "操作紀錄", icon: "history" },
     { key: "settings", label: "設定", icon: "settings" },
     { key: "help", label: "使用說明", icon: "menu_book" },
   ];
@@ -163,6 +167,7 @@ export class AppComponent implements OnInit, OnDestroy {
     channels: "reports.view",
     alarms: "alarms.view",
     permissions: "users.manage",
+    audit: "audit.view",
     settings: "settings.manage",
   };
   readonly viewTitles: Record<ViewKey, string> = {
@@ -171,6 +176,7 @@ export class AppComponent implements OnInit, OnDestroy {
     channels: "報表資料",
     alarms: "警報中心",
     permissions: "帳號權限",
+    audit: "操作紀錄",
     account: "系統測試",
     settings: "系統設定",
     help: "使用說明",
@@ -333,6 +339,10 @@ export class AppComponent implements OnInit, OnDestroy {
   ];
 
   /** Prefix for card MIN/AVG/MAX labels, e.g. "15分鐘" or "1小時". */
+  /** Hover text explaining which readings Min / Avg / Max cover. */
+  statsWindowHint(channel: SensorChannel): string {
+    return `資料區間：最近 ${this.statsWindowLabel}（${channel.count} 筆讀值）的 Min／Avg／Max`;
+  }
   get statsWindowLabel(): string {
     const minutes = Number(this.appSettings["report.stats_window_minutes"]);
     if (minutes === 60) return "1小時";
@@ -368,7 +378,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private alertAudio?: AudioContext;
   private refreshing = false;
   /** When the countdown reaches zero; restarts after every refresh. */
-  nextRefreshAt = Date.now() + this.pollIntervalMs;
+  nextRefreshAt = this.alignedRefreshAt(Date.now(), Date.now());
   private clockTimer = window.setInterval(() => {
     this.clock = new Date();
     this.expireAlarmReleases();
@@ -568,6 +578,14 @@ export class AppComponent implements OnInit, OnDestroy {
     const account = users[this.username.trim().toLowerCase()];
     if (!account || account.password !== this.password) {
       this.loginError = "帳號或密碼錯誤";
+      this.recordPreviewAudit(
+        "登入",
+        "登入失敗",
+        "",
+        "帳號或密碼錯誤",
+        "failure",
+        this.username.trim().toLowerCase(),
+      );
       return;
     }
     const role = this.accountRoles.find(
@@ -587,6 +605,7 @@ export class AppComponent implements OnInit, OnDestroy {
       permissions: role?.permissions.map((item) => item.code) ?? [],
     };
     this.navItems = this.previewMenus.filter(({ key }) => this.canView(key));
+    this.recordPreviewAudit("登入", "登入", "", `角色：${this.session.role}`);
     this.showPermittedView();
     this.password = "";
     await this.refreshData();
@@ -599,7 +618,10 @@ export class AppComponent implements OnInit, OnDestroy {
     this.helpTourSensor = false;
     if (this.session && this.db.available)
       void this.db.logout(this.session.token);
+    else if (this.session) this.recordPreviewAudit("登入", "登出");
     this.session = null;
+    this.auditRows = [];
+    this.auditTotal = 0;
     this.alarmReleases = {};
     this.alarmRecordCounts = {};
     this.alarmLatches = {};
@@ -647,6 +669,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.view = view;
     this.showPermittedView();
     if (view === "channels") void this.runReportQuery();
+    if (view === "audit") void this.runAuditQuery();
     if (view === "permissions") this.selectPermissionTab(this.permissionTab);
     if (view === "settings") {
       void this.checkDatabaseConnection();
@@ -916,7 +939,11 @@ export class AppComponent implements OnInit, OnDestroy {
     } finally {
       this.refreshing = false;
       // Counted from the end of a refresh, so a slow API never piles up calls.
-      this.nextRefreshAt = Date.now() + this.pollIntervalMs;
+      const now = Date.now();
+      this.nextRefreshAt = this.alignedRefreshAt(
+        now,
+        this.clock?.getTime() ?? now,
+      );
     }
     this.lastUpdated = new Date();
     if (this.selectedSensor)
@@ -1963,11 +1990,26 @@ export class AppComponent implements OnInit, OnDestroy {
     if (document.fullscreenElement) await document.exitFullscreen();
     this.displayMode = mode;
   }
+  /**
+   * One interval after a refresh ends, lined up half a second between the
+   * once-a-second clock ticks. Timer ticks drift a few milliseconds either
+   * way, so landing mid-second keeps the countdown stepping 60, 59, 58…
+   * without skipping or repeating a number.
+   */
+  alignedRefreshAt(now: number, lastTick: number): number {
+    const nextTick = lastTick + Math.ceil((now - lastTick) / 1000) * 1000;
+    return nextTick + this.pollIntervalMs - 500;
+  }
   /** Whole seconds until the next automatic refresh. */
   get refreshCountdown(): number {
-    return Math.max(
-      0,
-      Math.ceil((this.nextRefreshAt - this.clock.getTime()) / 1000),
+    // The clock ticks once a second, so it can trail the moment a refresh
+    // ended by almost a second; never show more than the interval itself.
+    return Math.min(
+      this.pollIntervalMs / 1000,
+      Math.max(
+        0,
+        Math.ceil((this.nextRefreshAt - this.clock.getTime()) / 1000),
+      ),
     );
   }
   /** 0 to 1: how much of the wait until the next refresh has passed. */
@@ -2149,6 +2191,245 @@ export class AppComponent implements OnInit, OnDestroy {
     anchor.click();
     URL.revokeObjectURL(url);
   }
+  // ---- 操作紀錄 ----
+  readonly auditCategories = [
+    "登入",
+    "設定",
+    "感應器",
+    "警報",
+    "報表",
+    "帳號",
+    "角色",
+    "資料庫",
+    "操作紀錄",
+  ];
+  readonly auditRanges: ReadonlyArray<{ key: AuditRange; label: string }> = [
+    { key: "today", label: "今天" },
+    { key: "7d", label: "近 7 天" },
+    { key: "30d", label: "近 30 天" },
+    { key: "all", label: "全部" },
+  ];
+  auditQuery = "";
+  auditCategory = "all";
+  auditResult = "all";
+  /** datetime-local values (local time); blank means no limit. */
+  auditFrom = "";
+  auditTo = "";
+  auditRange: AuditRange | "custom" = "all";
+  auditRows: AuditRow[] = [];
+  auditTotal = 0;
+  auditPage = 1;
+  auditPageSize = 50;
+  auditMessage = "";
+  auditFailed = false;
+  auditLoading = false;
+  auditExporting = false;
+  /** Browser preview only; the desktop app keeps the log in SQLite. */
+  private previewAuditLog: AuditRow[] = [];
+  private recordPreviewAudit(
+    category: string,
+    action: string,
+    target = "",
+    detail = "",
+    result: "success" | "failure" = "success",
+    username = this.session?.username ?? "",
+  ): void {
+    if (this.db.available) return;
+    this.previewAuditLog.unshift({
+      id: this.previewAuditLog.length + 1,
+      time: new Date().toISOString(),
+      username,
+      displayName:
+        username === this.session?.username
+          ? (this.session?.displayName ?? "")
+          : "",
+      category,
+      action,
+      target,
+      detail,
+      result,
+    });
+  }
+  get auditPageCount(): number {
+    return Math.max(1, Math.ceil(this.auditTotal / this.auditPageSize));
+  }
+  private toLocalInput(date: Date): string {
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  /** Quick ranges fill the start / end fields, which stay editable. */
+  setAuditRange(range: AuditRange): void {
+    this.auditRange = range;
+    const now = new Date();
+    if (range === "all") {
+      this.auditFrom = "";
+      this.auditTo = "";
+    } else {
+      const start = new Date(now);
+      start.setHours(0, 0, 0, 0);
+      if (range === "7d") start.setDate(start.getDate() - 6);
+      if (range === "30d") start.setDate(start.getDate() - 29);
+      this.auditFrom = this.toLocalInput(start);
+      this.auditTo = "";
+    }
+    this.searchAudit();
+  }
+  onAuditTimeChange(): void {
+    this.auditRange = "custom";
+    this.searchAudit();
+  }
+  resetAuditFilter(): void {
+    this.auditQuery = "";
+    this.auditCategory = "all";
+    this.auditResult = "all";
+    this.setAuditRange("all");
+  }
+  searchAudit(): void {
+    this.auditPage = 1;
+    void this.runAuditQuery();
+  }
+  private auditFilter(includePage = true): AuditFilter {
+    // datetime-local has minute precision; the end minute is inclusive.
+    const iso = (value: string, end: boolean) => {
+      if (!value) return undefined;
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return undefined;
+      if (end) date.setSeconds(59, 999);
+      return date.toISOString();
+    };
+    return {
+      query: this.auditQuery.trim(),
+      category: this.auditCategory,
+      result: this.auditResult,
+      from: iso(this.auditFrom, false),
+      to: iso(this.auditTo, true),
+      limit: includePage ? this.auditPageSize : undefined,
+      offset: includePage
+        ? (this.auditPage - 1) * this.auditPageSize
+        : undefined,
+    };
+  }
+  private previewAuditMatches(filter: AuditFilter): AuditRow[] {
+    const text = (filter.query ?? "").toLocaleLowerCase("zh-TW");
+    return this.previewAuditLog.filter(
+      (row) =>
+        (!text ||
+          [row.username, row.displayName, row.action, row.target, row.detail]
+            .join(" ")
+            .toLocaleLowerCase("zh-TW")
+            .includes(text)) &&
+        (filter.category === "all" || row.category === filter.category) &&
+        (filter.result === "all" || row.result === filter.result) &&
+        (!filter.from || row.time >= filter.from) &&
+        (!filter.to || row.time <= filter.to),
+    );
+  }
+  async runAuditQuery(): Promise<void> {
+    if (!this.session || !this.can("audit.table")) return;
+    if (this.auditFrom && this.auditTo && this.auditFrom > this.auditTo) {
+      this.auditFailed = true;
+      this.auditMessage = "開始時間不可晚於結束時間";
+      return;
+    }
+    const startedAt = performance.now();
+    this.auditLoading = true;
+    this.auditMessage = "";
+    this.auditFailed = false;
+    try {
+      const filter = this.auditFilter();
+      if (this.db.available) {
+        const result = await this.db.queryAuditLog(this.session.token, filter);
+        this.auditRows = result.rows;
+        this.auditTotal = result.total;
+      } else {
+        const rows = this.previewAuditMatches(filter);
+        this.auditTotal = rows.length;
+        this.auditRows = rows.slice(
+          filter.offset ?? 0,
+          (filter.offset ?? 0) + this.auditPageSize,
+        );
+      }
+      this.auditMessage = `完成查詢，共 ${this.auditTotal} 筆，耗時 ${(performance.now() - startedAt).toFixed(1)} ms`;
+    } catch (error) {
+      this.auditFailed = true;
+      this.auditMessage =
+        error instanceof Error ? error.message : "操作紀錄查詢失敗";
+    } finally {
+      this.auditLoading = false;
+    }
+  }
+  async changeAuditPage(page: number): Promise<void> {
+    this.auditPage = Math.max(1, Math.min(this.auditPageCount, page));
+    await this.runAuditQuery();
+  }
+  async exportAuditReport(): Promise<void> {
+    if (!this.session || !this.can("audit.export") || this.auditExporting)
+      return;
+    this.auditExporting = true;
+    this.auditFailed = false;
+    try {
+      const filter = this.auditFilter(false);
+      if (this.db.available) {
+        const result = await this.db.exportAuditLog(this.session.token, filter);
+        if (result && !result.canceled) {
+          this.auditMessage = `已匯出 ${result.rowCount} 筆：${result.filePath}`;
+          await this.runAuditQuery();
+          this.auditMessage = `已匯出 ${result.rowCount} 筆：${result.filePath}`;
+        }
+        return;
+      }
+      const rows = this.previewAuditMatches(filter);
+      if (!rows.length) throw new Error("沒有符合條件的操作紀錄可匯出");
+      const cell = (value: unknown) => {
+        const text = String(value ?? "");
+        return `"${(/^[=+\-@]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+      };
+      const header = ["時間", "帳號", "姓名", "類別", "操作", "對象", "內容", "結果"];
+      const lines = rows.map((row) =>
+        [
+          this.formatDateTime(row.time),
+          row.username,
+          row.displayName,
+          row.category,
+          row.action,
+          row.target,
+          row.detail,
+          row.result === "failure" ? "失敗" : "成功",
+        ]
+          .map(cell)
+          .join(","),
+      );
+      const metadata = [
+        ["開始時間", filter.from ? this.formatDateTime(filter.from) : "不限"],
+        ["結束時間", filter.to ? this.formatDateTime(filter.to) : "不限"],
+        ["筆數", rows.length],
+        ["匯出人員", `${this.session.displayName}（${this.session.username}）`],
+        ["匯出時間", this.formatDateTime(new Date())],
+      ].map((row) => row.map(cell).join(","));
+      const url = URL.createObjectURL(
+        new Blob(
+          [
+            `\ufeff${header.map(cell).join(",")}\r\n${lines.join("\r\n")}\r\n\r\n${metadata.join("\r\n")}`,
+          ],
+          { type: "text/csv;charset=utf-8" },
+        ),
+      );
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `EdgeBox操作紀錄_${new Date().toISOString().slice(0, 10)}.csv`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      this.recordPreviewAudit("操作紀錄", "匯出操作紀錄", "", `${rows.length} 筆`);
+      await this.runAuditQuery();
+      this.auditMessage = `已匯出 ${rows.length} 筆`;
+    } catch (error) {
+      this.auditFailed = true;
+      this.auditMessage = error instanceof Error ? error.message : "匯出失敗";
+    } finally {
+      this.auditExporting = false;
+    }
+  }
+
   private reportTimeBoundary(date: string, isEnd: boolean): string {
     return date ? `${date} ${isEnd ? "23:59:59" : "00:00:00"}` : "";
   }

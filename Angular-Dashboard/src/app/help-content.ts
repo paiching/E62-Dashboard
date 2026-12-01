@@ -59,7 +59,7 @@ export interface HelpChange {
   items: string[];
 }
 
-export const HELP_UPDATED = "2026-11-30";
+export const HELP_UPDATED = "2026-12-01";
 
 export const HELP_CHAPTERS: HelpChapter[] = [
   {
@@ -79,7 +79,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
       {
         heading: "畫面配置",
         bullets: [
-          "左側選單：切換儀錶板、趨勢圖、報表資料、警報中心、帳號權限、設定與使用說明。",
+          "左側選單：切換儀錶板、趨勢圖、報表資料、警報中心、帳號權限、操作紀錄、設定與使用說明。",
           "頂部標題列：顯示目前頁面名稱；儀錶板會另外顯示警報狀態列與即時時鐘。",
           "右上角「？」：在目前頁面直接開始導覽，逐一介紹這一頁的功能。",
           "左側「使用說明」：完整操作手冊、搜尋與常見問題。",
@@ -158,7 +158,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         heading: "三種展示模式",
         bullets: [
           "精簡：一次看最多點位，適合巡檢總覽。",
-          "詳細：卡片多顯示歷史最低、平均、最高與筆數。",
+          "詳細：卡片多顯示 Min、Avg、Max（資料區間內的最低、平均、最高）；滑鼠移到時鐘圖示可看目前的資料區間。",
           "全螢幕：投放到大螢幕或監控牆，按 Esc 離開。",
         ],
         tip: "卡片大小、字級與讀值顏色可在「設定 → 主題設定」調整，讓監控牆遠看也清楚。",
@@ -207,7 +207,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
         view: "overview",
         target: ".sensor-grid .sensor-card",
         title: "感應器卡片",
-        text: "上方顏色代表狀態，中間是即時讀值，下方是警報範圍。點名稱開啟詳細視窗。",
+        text: "上方顏色代表狀態，中間是即時讀值，下方是正常值範圍；點卡片任一處即可開啟通道設定。",
         permission: "dashboard.sensors",
       },
     ],
@@ -223,7 +223,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
     sections: [
       {
         heading: "開啟方式",
-        text: "在儀錶板點卡片名稱，或在報表資料點表格中的通道編號、名稱。",
+        text: "在儀錶板點感應器卡片（滑鼠移上去會變成手指），或在報表資料點表格中的通道編號、名稱。",
       },
       {
         heading: "視窗內容",
@@ -237,7 +237,7 @@ export const HELP_CHAPTERS: HelpChapter[] = [
       {
         heading: "更改感應器名稱",
         steps: [
-          "在儀錶板點卡片名稱，開啟通道詳細視窗。",
+          "在儀錶板點感應器卡片，開啟通道詳細視窗。",
           "按名稱旁的鉛筆圖示，輸入新名稱（最多 40 個字）。",
           "按打勾或 Enter 儲存；按 X 或 Esc 取消。",
           "改過名稱後，標題下方會顯示「設備原名」；按「恢復原名」即可改回設備原本的名稱。",
@@ -562,6 +562,80 @@ export const HELP_CHAPTERS: HelpChapter[] = [
     ],
   },
   {
+    id: "audit",
+    title: "操作紀錄",
+    icon: "history",
+    view: "audit",
+    permission: "audit.view",
+    summary: "查詢誰在什麼時間做了哪些操作，並匯出成報告。",
+    sections: [
+      {
+        heading: "會記錄哪些操作",
+        bullets: [
+          "登入、登出，以及帳號或密碼錯誤的登入失敗。",
+          "修改系統設定、LINE 通知、解除理由改名。",
+          "更改感應器名稱、修改個別警報上下限、解除警報。",
+          "匯出報表、下載解除警報紀錄、匯出操作紀錄。",
+          "新增、編輯、刪除帳號與角色，以及清理資料庫歷史資料。",
+          "密碼、Token 等機密內容不會寫入紀錄，只註明「已更新」。",
+        ],
+      },
+      {
+        heading: "依時間段與關鍵字搜尋",
+        steps: [
+          "按「今天」「近 7 天」「近 30 天」或「全部」快速選擇時間段。",
+          "也可以自行填寫「開始時間」「結束時間」（精確到分鐘，可只填其中一個）。",
+          "在搜尋框輸入關鍵字（帳號、姓名、操作、感應器名稱或內容），按 Enter 或「搜尋」。",
+          "需要時再用「類別」「結果」縮小範圍，例如只看「登入」類別的「失敗」紀錄。",
+          "按「清除」可恢復全部條件。",
+        ],
+      },
+      {
+        heading: "匯出報告",
+        steps: [
+          "先設定好時間段與搜尋條件。",
+          "按右上方「匯出報告」，選擇存檔位置。",
+          "匯出的 CSV 可用 Excel 開啟，包含所有符合條件的紀錄（不只目前這一頁），檔案最後附上查詢條件、匯出人員與匯出時間。",
+        ],
+        tip: "匯出本身也會留下一筆「匯出操作紀錄」，方便日後追查。",
+      },
+      {
+        heading: "權限",
+        text: "預設只有管理員能看到「操作紀錄」。需要開放給其他角色時，到「帳號權限 → 角色」勾選「操作紀錄」的查詢條件、操作紀錄表或匯出報告。",
+      },
+    ],
+    tour: [
+      {
+        view: "audit",
+        target: ".audit-ranges",
+        title: "快速時間段",
+        text: "一鍵切換今天、近 7 天、近 30 天或全部紀錄。",
+        permission: "audit.filter",
+      },
+      {
+        view: "audit",
+        target: ".audit-filters",
+        title: "搜尋條件",
+        text: "輸入關鍵字、選擇類別與結果，或自訂開始／結束時間。",
+        permission: "audit.filter",
+      },
+      {
+        view: "audit",
+        target: ".audit-table",
+        title: "操作紀錄表",
+        text: "由新到舊列出操作時間、帳號、操作對象與內容；失敗的操作以紅色標示。",
+        permission: "audit.table",
+      },
+      {
+        view: "audit",
+        target: ".excel-export",
+        title: "匯出報告",
+        text: "把符合目前條件的全部紀錄匯出成 CSV 報告。",
+        permission: "audit.export",
+      },
+    ],
+  },
+  {
     id: "settings",
     title: "系統設定",
     icon: "settings",
@@ -722,6 +796,14 @@ export const HELP_CHAPTERS: HelpChapter[] = [
 /** Newest first. */
 export const HELP_CHANGELOG: HelpChange[] = [
   {
+    date: "2026-12-01",
+    items: [
+      "新增「操作紀錄」選單：自動記錄登入登出、設定修改、感應器與警報操作、帳號角色異動及各種匯出；可依時間段、關鍵字、類別與結果搜尋，並匯出成 CSV 報告。預設只有管理員可使用，可在「帳號權限 → 角色」開放給其他角色。",
+      "儀錶板卡片精簡：範圍標示改為「正常值範圍」（個別設定時加註「個別」），移除 SV 數值；詳細模式改顯示 Min／Avg／Max，筆數改在時鐘圖示的提示中，並說明目前的資料區間。",
+      "感應器名稱不再是連結；直接點卡片任一處即可開啟通道設定。",
+    ],
+  },
+  {
     date: "2026-11-30",
     items: [
       "自動更新固定為每 60 秒，不再提供 10、30 秒；儀錶板「自動更新」卡片改為倒數剩餘秒數，倒數到 0 自動更新；儀錶板不再提供手動刷新按鈕。",
@@ -758,6 +840,7 @@ export const HELP_CHAPTER_FOR_VIEW: Partial<Record<ViewKey, string>> = {
   channels: "reports",
   alarms: "alarms",
   permissions: "permissions",
+  audit: "audit",
   settings: "settings",
   help: "start",
 };

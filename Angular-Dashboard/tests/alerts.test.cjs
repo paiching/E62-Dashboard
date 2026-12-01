@@ -197,6 +197,7 @@ const component = ast.statements.find(
 );
 const names = [
   "refreshData",
+  "alignedRefreshAt",
   "announceNewAlarms",
   "playAlertSound",
   "sendAlertNotification",

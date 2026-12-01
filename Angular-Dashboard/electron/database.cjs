@@ -62,6 +62,8 @@ function initializeDatabase(userDataPath, forceMockMode = false) {
     CREATE INDEX IF NOT EXISTS idx_alarm_releases_active ON alarm_releases(channel_id,active);
     CREATE TABLE IF NOT EXISTS alarm_latches(channel_id TEXT PRIMARY KEY,alarm_reason TEXT NOT NULL,latched_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ingest_log(id INTEGER PRIMARY KEY AUTOINCREMENT,batch_id TEXT NOT NULL UNIQUE,source TEXT NOT NULL,source_url TEXT,channel_count INTEGER NOT NULL,received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,status TEXT NOT NULL,error_message TEXT);
+    CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,occurred_at TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',display_name TEXT NOT NULL DEFAULT '',category TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '',result TEXT NOT NULL DEFAULT 'success');
+    CREATE INDEX IF NOT EXISTS idx_audit_log_time ON audit_log(occurred_at DESC);
   `);
   const userColumns = new Set(
     database
@@ -373,6 +375,7 @@ function seedDatabase() {
       50,
       "users.manage",
     ],
+    ["audit", "操作紀錄", "history", "audit", 60, "audit.view"],
     ["settings", "設定", "settings", "settings", 70, "settings.manage"],
     // Open to every account (no permission), so it is not in the role editor.
     ["help", "使用說明", "menu_book", "help", 80, null],
@@ -525,6 +528,15 @@ function saveLineSettings(token, input) {
       "UPDATE app_settings SET value_json=?,updated_at=CURRENT_TIMESTAMP WHERE key=?",
     )
     .run(json({ enabled, channelId, recipients, secret }), LINE_KEY);
+  recordAudit(
+    session,
+    "設定",
+    "修改設定",
+    "LINE 通知",
+    clearing
+      ? "已清除 LINE 設定"
+      : `${enabled ? "開啟" : "關閉"}；接收對象 ${recipients.length} 個${newSecret ? "；已更新 Channel Secret" : ""}`,
+  );
   return visibleSettings(session);
 }
 /** Main process only: includes the decrypted secret. */
@@ -578,8 +590,17 @@ function login(username, password) {
       "SELECT u.id,u.username,u.display_name,u.password_hash,u.role_id,u.channel_scope,r.code AS role_code,r.display_name AS role_name FROM users u JOIN roles r ON r.id=u.role_id WHERE u.username=? AND u.active=1",
     )
     .get(String(username).trim().toLowerCase());
-  if (!user || !verifyPassword(String(password), user.password_hash))
+  if (!user || !verifyPassword(String(password), user.password_hash)) {
+    recordAudit(
+      { username: String(username ?? "").trim().toLowerCase().slice(0, 64) },
+      "登入",
+      "登入失敗",
+      "",
+      "帳號或密碼錯誤",
+      "failure",
+    );
     throw new Error("帳號或密碼錯誤");
+  }
   const token = randomUUID();
   const permissions = permissionsForRole(user.role_id);
   const session = {
@@ -594,6 +615,7 @@ function login(username, password) {
     permissions,
   };
   sessions.set(token, session);
+  recordAudit(session, "登入", "登入", "", `角色：${user.role_name}`);
   return {
     session,
     settings: visibleSettings(session),
@@ -606,7 +628,171 @@ function login(username, password) {
   };
 }
 function logout(token) {
+  const session = sessions.get(token);
+  if (session) recordAudit(session, "登入", "登出");
   sessions.delete(token);
+}
+
+// ---- 操作紀錄 (audit log) ----
+const AUDIT_CATEGORIES = [
+  "登入",
+  "設定",
+  "感應器",
+  "警報",
+  "報表",
+  "帳號",
+  "角色",
+  "資料庫",
+  "操作紀錄",
+];
+const AUDIT_TEXT_LIMIT = 500;
+/** Never lets a logging problem break the operation being logged. */
+function recordAudit(
+  actor,
+  category,
+  action,
+  target = "",
+  detail = "",
+  result = "success",
+) {
+  try {
+    const text = (value) =>
+      String(value ?? "").replace(/\s+/g, " ").trim().slice(0, AUDIT_TEXT_LIMIT);
+    database
+      .prepare(
+        "INSERT INTO audit_log(occurred_at,username,display_name,category,action,target,detail,result) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        new Date().toISOString(),
+        text(actor?.username),
+        text(actor?.displayName),
+        text(category),
+        text(action),
+        text(target),
+        text(detail),
+        result === "failure" ? "failure" : "success",
+      );
+  } catch {
+    // The audit table is best effort; the action itself already succeeded.
+  }
+}
+function auditWhere(filter = {}) {
+  const clauses = [],
+    values = [];
+  const query = String(filter.query ?? "").trim();
+  if (query) {
+    const like = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    clauses.push(
+      "(username LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')",
+    );
+    values.push(like, like, like, like, like);
+  }
+  if (filter.category && filter.category !== "all") {
+    clauses.push("category=?");
+    values.push(String(filter.category));
+  }
+  if (filter.result === "success" || filter.result === "failure") {
+    clauses.push("result=?");
+    values.push(filter.result);
+  }
+  const from = normalizeDate(filter.from),
+    to = normalizeDate(filter.to);
+  if (filter.from && !from) throw new Error("開始時間格式不正確");
+  if (filter.to && !to) throw new Error("結束時間格式不正確");
+  if (from && to && from > to) throw new Error("開始時間不可晚於結束時間");
+  if (from) {
+    clauses.push("occurred_at>=?");
+    values.push(from);
+  }
+  if (to) {
+    clauses.push("occurred_at<=?");
+    values.push(to);
+  }
+  return {
+    sql: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "",
+    values,
+  };
+}
+const AUDIT_COLUMNS =
+  "id,occurred_at AS time,username,display_name AS displayName,category,action,target,detail,result";
+function queryAuditLog(token, filter = {}) {
+  requireSession(token, "audit.table");
+  const where = auditWhere(filter),
+    limit = Math.min(1000, Math.max(1, Number(filter.limit) || 50)),
+    offset = Math.max(0, Number(filter.offset) || 0);
+  const total = Number(
+    database
+      .prepare(`SELECT COUNT(*) AS count FROM audit_log ${where.sql}`)
+      .get(...where.values).count,
+  );
+  const rows = database
+    .prepare(
+      `SELECT ${AUDIT_COLUMNS} FROM audit_log ${where.sql} ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...where.values, limit, offset);
+  return { rows, total, limit, offset, categories: AUDIT_CATEGORIES };
+}
+function auditFilterSummary(filter = {}) {
+  return [
+    filter.query && `關鍵字「${filter.query}」`,
+    filter.category && filter.category !== "all" && `類別：${filter.category}`,
+    filter.result === "success" && "結果：成功",
+    filter.result === "failure" && "結果：失敗",
+  ]
+    .filter(Boolean)
+    .join("，");
+}
+async function exportAuditLog(token, filter, browserWindow, dialog) {
+  const session = requireSession(token, "audit.export");
+  const where = auditWhere(filter);
+  const rows = database
+    .prepare(
+      `SELECT ${AUDIT_COLUMNS} FROM audit_log ${where.sql} ORDER BY occurred_at DESC,id DESC`,
+    )
+    .all(...where.values);
+  if (!rows.length) throw new Error("沒有符合條件的操作紀錄可匯出");
+  const result = await dialog.showSaveDialog(browserWindow, {
+    title: "匯出操作紀錄報告",
+    defaultPath: `EdgeBox操作紀錄_${exportTimestamp().slice(0, 10)}.csv`,
+    filters: [{ name: "Excel CSV", extensions: ["csv"] }],
+  });
+  if (result.canceled || !result.filePath) return { canceled: true };
+  const header = ["時間", "帳號", "姓名", "類別", "操作", "對象", "內容", "結果"];
+  const lines = rows.map((row) =>
+    [
+      localTimestamp(row.time),
+      row.username,
+      row.displayName,
+      row.category,
+      row.action,
+      row.target,
+      row.detail,
+      row.result === "failure" ? "失敗" : "成功",
+    ]
+      .map(csvCell)
+      .join(","),
+  );
+  const metadata = [
+    ["開始時間", localTimestamp(normalizeDate(filter?.from)) || "不限"],
+    ["結束時間", localTimestamp(normalizeDate(filter?.to)) || "不限"],
+    ["查詢條件", auditFilterSummary(filter) || "全部"],
+    ["筆數", rows.length],
+    ["匯出人員", `${session.displayName}（${session.username}）`],
+    ["匯出時間", exportTimestamp()],
+  ];
+  fs.writeFileSync(
+    result.filePath,
+    `﻿${header.map(csvCell).join(",")}\r\n${lines.join("\r\n")}\r\n\r\n${metadata.map((row) => row.map(csvCell).join(",")).join("\r\n")}`,
+    "utf8",
+  );
+  recordAudit(
+    session,
+    "操作紀錄",
+    "匯出操作紀錄",
+    path.basename(result.filePath),
+    `${rows.length} 筆${auditFilterSummary(filter) ? `；${auditFilterSummary(filter)}` : ""}`,
+  );
+  return { canceled: false, filePath: result.filePath, rowCount: rows.length };
 }
 function databaseStatus() {
   try {
@@ -667,10 +853,38 @@ async function cleanupHistory(token, browserWindow, dialog) {
       warning =
         "歷史資料已刪除，但空間壓縮未完成；請關閉其他資料庫工具後再試。";
     }
+    recordAudit(
+      sessions.get(token),
+      "資料庫",
+      "清理歷史資料",
+      "SQLite 資料庫",
+      `刪除感測歷史 ${readingsDeleted} 筆、同步紀錄 ${logsDeleted} 筆`,
+    );
     return { canceled: false, readingsDeleted, logsDeleted, warning };
   } finally {
     cleanupInProgress = false;
   }
+}
+// Values of these are secret or too large to be worth showing in the log.
+const AUDIT_HIDDEN_VALUES = new Set([
+  "api.auth_token",
+  API_V1_CREDENTIALS_KEY,
+  "ui.card_layouts",
+  ...Object.keys(IMAGE_SETTINGS),
+]);
+function auditSetting(session, key, value) {
+  const label =
+    database
+      .prepare("SELECT description FROM app_settings WHERE key=?")
+      .get(key)?.description || key;
+  let detail = "";
+  if (Object.hasOwn(IMAGE_SETTINGS, key))
+    detail = value ? "已更新圖片" : "已恢復預設圖片";
+  else if (key === "api.auth_token" || key === API_V1_CREDENTIALS_KEY)
+    detail = "已更新（內容不記錄）";
+  else if (!AUDIT_HIDDEN_VALUES.has(key))
+    detail = `新值：${typeof value === "boolean" ? (value ? "開啟" : "關閉") : typeof value === "string" ? value : json(value)}`;
+  recordAudit(session, "設定", "修改設定", label, detail);
 }
 function saveSetting(token, key, value) {
   const session = requireSession(token, settingPermission(key));
@@ -696,6 +910,7 @@ function saveSetting(token, key, value) {
       database.exec("ROLLBACK");
       throw error;
     }
+    auditSetting(session, key, stored);
     return visibleSettings(session);
   }
   if (key === "alarms.release_reasons") {
@@ -710,6 +925,7 @@ function saveSetting(token, key, value) {
   }
   if (key === API_V1_CREDENTIALS_KEY) {
     saveApiV1Credentials(value);
+    auditSetting(session, key, value);
     return visibleSettings(session);
   }
   if (key === "data.mode" && !DATA_MODES.includes(value))
@@ -759,6 +975,7 @@ function saveSetting(token, key, value) {
       "UPDATE app_settings SET value_json=?,updated_at=CURRENT_TIMESTAMP WHERE key=?",
     )
     .run(json(value), key);
+  auditSetting(session, key, value);
   return visibleSettings(session);
 }
 // Keep in sync with FONT_SIZE_AREAS in src/app/font-size.ts.
@@ -856,6 +1073,7 @@ function renameReleaseReason(token, from, to) {
     database.exec("ROLLBACK");
     throw error;
   }
+  recordAudit(session, "設定", "解除理由改名", oldName, `改為「${newName}」`);
   return {
     settings: visibleSettings(session),
     releases: alarmReleasesObject(),
@@ -987,6 +1205,13 @@ function releaseAlarm(token, channelId, reason, saveAsOption = false) {
     database.exec("ROLLBACK");
     throw error;
   }
+  recordAudit(
+    session,
+    "警報",
+    "解除警報",
+    channelLabel(id),
+    `理由：${text}${saveAsOption ? "（並加入解除理由選項）" : ""}`,
+  );
   return {
     releases: alarmReleasesObject(),
     recordCounts: alarmRecordCounts(),
@@ -1080,8 +1305,16 @@ function channelNamesObject() {
 }
 const CHANNEL_NAME_MAX_LENGTH = 40;
 /** A blank or null name goes back to the device's own name. */
+function channelLabel(id) {
+  const row = database
+    .prepare(
+      "SELECT COALESCE(n.name,c.name,'') AS name FROM sensor_channels c LEFT JOIN channel_names n ON n.channel_id=c.channel_id WHERE c.channel_id=?",
+    )
+    .get(String(id));
+  return row?.name ? `CH${id} ${row.name}` : `CH${id}`;
+}
 function saveChannelName(token, channelId, name) {
-  requireSession(token, "sensor.rename");
+  const session = requireSession(token, "sensor.rename");
   const id = String(channelId ?? "").trim();
   if (
     !database
@@ -1094,6 +1327,7 @@ function saveChannelName(token, channelId, name) {
   const text = String(name ?? "").trim().replace(/\s+/g, " ");
   if (text.length > CHANNEL_NAME_MAX_LENGTH)
     throw new Error(`感應器名稱不可超過 ${CHANNEL_NAME_MAX_LENGTH} 個字`);
+  const before = channelLabel(id);
   if (text)
     database
       .prepare(
@@ -1102,6 +1336,13 @@ function saveChannelName(token, channelId, name) {
       .run(id, text);
   else
     database.prepare("DELETE FROM channel_names WHERE channel_id=?").run(id);
+  recordAudit(
+    session,
+    "感應器",
+    "更改感應器名稱",
+    before,
+    text ? `改為「${text}」` : "恢復設備原名稱",
+  );
   return channelNamesObject();
 }
 const TYPE_UNITS = { temperature: "°C", humidity: "%" };
@@ -1188,7 +1429,7 @@ function refreshStoredLimits() {
   }
 }
 function saveChannelLimits(token, channelId, limits) {
-  requireSession(token, "sensor.limits.edit");
+  const session = requireSession(token, "sensor.limits.edit");
   const id = String(channelId ?? "").trim();
   if (
     !database
@@ -1213,6 +1454,15 @@ function saveChannelLimits(token, channelId, limits) {
     database.exec("ROLLBACK");
     throw error;
   }
+  recordAudit(
+    session,
+    "感應器",
+    "修改警報上下限",
+    channelLabel(id),
+    limits === null
+      ? "恢復使用預設上下限"
+      : `下限 ${limits.low}、上限 ${limits.high}`,
+  );
   return channelLimitsObject();
 }
 function normalizeDate(value) {
@@ -1755,6 +2005,13 @@ async function exportReport(token, filter, browserWindow, dialog) {
   ];
   const content = `\ufeff${header.map(csvCell).join(",")}\r\n${rows.map((row) => [row.id, row.name, row.state, row.reason ?? "", row.pv, row.sv, row.unit, row.low, row.high, row.time, row.source].map(csvCell).join(",")).join("\r\n")}\r\n\r\n${metadata.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
   fs.writeFileSync(result.filePath, content, "utf8");
+  recordAudit(
+    sessions.get(token),
+    "報表",
+    "匯出報表",
+    path.basename(result.filePath),
+    `${rows.length} 筆；${exportTimeBoundary(filter.from, false) || "不限"} ～ ${exportTimeBoundary(filter.to, true) || "不限"}`,
+  );
   return { canceled: false, filePath: result.filePath, rowCount: rows.length };
 }
 function localTimestamp(value) {
@@ -1813,6 +2070,13 @@ async function exportAlarmReleases(token, channelId, browserWindow, dialog) {
     result.filePath,
     `\ufeff${header.map(csvCell).join(",")}\r\n${lines.join("\r\n")}\r\n\r\n${["匯出時間", exportTimestamp()].map(csvCell).join(",")}`,
     "utf8",
+  );
+  recordAudit(
+    sessions.get(token),
+    "警報",
+    "下載解除警報紀錄",
+    channelLabel(id),
+    `${rows.length} 筆`,
   );
   return { canceled: false, filePath: result.filePath, rowCount: rows.length };
 }
@@ -1906,6 +2170,19 @@ function saveUser(token, input) {
       active !== target.active ||
       scope !== target.channel_scope ||
       Boolean(input.password);
+    recordAudit(
+      actor,
+      "帳號",
+      "編輯帳號",
+      `${username}（${displayName}）`,
+      [
+        `角色：${role.display_name}`,
+        active ? "啟用" : "停用",
+        input.password ? "已變更密碼" : "",
+      ]
+        .filter(Boolean)
+        .join("；"),
+    );
     for (const [sessionToken, session] of sessions) {
       if (session.userId !== id) continue;
       if (accessChanged && sessionToken !== token)
@@ -1926,18 +2203,31 @@ function saveUser(token, input) {
       phone,
       email,
     );
+    recordAudit(
+      actor,
+      "帳號",
+      "新增帳號",
+      `${username}（${displayName}）`,
+      `角色：${role.display_name}`,
+    );
   }
   return listUsers(token);
 }
 function deleteUser(token, id) {
   const session = requireSession(token, "users.accounts.delete"),
     target = database
-      .prepare("SELECT username,role_id FROM users WHERE id=?")
+      .prepare("SELECT username,display_name,role_id FROM users WHERE id=?")
       .get(Number(id));
   if (!target || target.username === "admin" || Number(id) === session.userId)
     throw new Error("此帳號不可刪除");
   assertWithinAccess(session, target.role_id);
   database.prepare("DELETE FROM users WHERE id=?").run(Number(id));
+  recordAudit(
+    session,
+    "帳號",
+    "刪除帳號",
+    `${target.username}（${target.display_name}）`,
+  );
   return listUsers(token);
 }
 function listRoles(token) {
@@ -2021,6 +2311,13 @@ function saveRole(token, input) {
     database.exec("ROLLBACK");
     throw error;
   }
+  recordAudit(
+    actor,
+    "角色",
+    editing ? "編輯角色" : "新增角色",
+    displayName,
+    `權限 ${permissions.length} 項`,
+  );
   // Their permissions were read at login.
   if (editing)
     for (const [sessionToken, session] of sessions)
@@ -2031,7 +2328,7 @@ function deleteRole(token, code) {
   const actor = requireSession(token, "users.roles.delete");
   const role = database
     .prepare(
-      "SELECT r.id,r.is_system,(SELECT COUNT(*) FROM users u WHERE u.role_id=r.id) AS userCount FROM roles r WHERE r.code=?",
+      "SELECT r.id,r.display_name,r.is_system,(SELECT COUNT(*) FROM users u WHERE u.role_id=r.id) AS userCount FROM roles r WHERE r.code=?",
     )
     .get(String(code));
   if (!role) throw new Error("角色不存在，請重新整理");
@@ -2042,6 +2339,7 @@ function deleteRole(token, code) {
     );
   assertWithinAccess(actor, role.id);
   database.prepare("DELETE FROM roles WHERE id=?").run(role.id);
+  recordAudit(actor, "角色", "刪除角色", role.display_name);
   return listRoles(token);
 }
 
@@ -2075,6 +2373,9 @@ module.exports = {
   latestSnapshot,
   queryReport,
   exportReport,
+  queryAuditLog,
+  exportAuditLog,
+  recordAudit,
   listUsers,
   saveUser,
   deleteUser,
