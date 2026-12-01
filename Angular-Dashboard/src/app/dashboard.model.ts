@@ -14,6 +14,10 @@ export type AlarmFilter = "all" | "alarm" | "error";
 export interface HistoryPoint {
   time: string;
   value: number;
+  /** As recorded at the time (desktop app); absent in the browser preview. */
+  state?: SensorState;
+  low?: number | null;
+  high?: number | null;
 }
 export interface AlarmLimits {
   low: number;
@@ -30,15 +34,10 @@ export interface AlarmLatch {
   reason: string;
   latchedAt: string;
 }
-/** A release silences a channel for one minute, then the alarm re-arms. */
-export const ALARM_RELEASE_DURATION_MS = 60_000;
-export function alarmReleaseExpired(
-  release: AlarmRelease,
-  now = Date.now(),
-): boolean {
-  const at = Date.parse(release.releasedAt);
-  return !Number.isFinite(at) || now - at >= ALARM_RELEASE_DURATION_MS;
-}
+/**
+ * A release lasts until the channel recovers or reads outside its limits;
+ * only the next alarm needs a new release.
+ */
 export interface SensorChannel {
   id: string;
   /** Name shown everywhere: the one given in the app, else the device's. */

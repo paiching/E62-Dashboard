@@ -131,23 +131,28 @@ test("guests cannot release alarms and operators cannot add reason options", () 
   );
 });
 
-test("a release expires after one minute and the alarm fires again", () => {
+test("a release lasts until the channel recovers, then the next alarm needs a new one", () => {
   const start = Date.now();
   mock.timers.enable({ apis: ["Date"], now: start });
   try {
     const { session } = db.login("admin", "SGS@1234");
     db.ingestSnapshotAuthorized(session.token, snapshot(4, 3));
-    db.releaseAlarm(session.token, "002", "到期測試");
-    mock.timers.tick(db.ALARM_RELEASE_DURATION_MS - 1000);
+    db.releaseAlarm(session.token, "002", "持續測試");
+    // Still abnormal an hour later: the release still holds.
+    mock.timers.tick(3_600_000);
     db.ingestSnapshotAuthorized(session.token, snapshot(4, 3));
-    assert.equal(db.latestSnapshot(session.token)[0].alarm_release.reason, "到期測試");
+    let [channel] = db.latestSnapshot(session.token);
+    assert.equal(channel.alarm_release.reason, "持續測試");
+    assert.equal(db.login("admin", "SGS@1234").alarmReleases["002"].reason, "持續測試");
 
-    mock.timers.tick(2000);
+    // Recovery ends it; the next alarm is not released.
+    mock.timers.tick(60_000);
+    db.ingestSnapshotAuthorized(session.token, snapshot(4, 0));
+    mock.timers.tick(60_000);
     db.ingestSnapshotAuthorized(session.token, snapshot(4, 3));
-    const [channel] = db.latestSnapshot(session.token);
+    [channel] = db.latestSnapshot(session.token);
     assert.equal(channel.alarm_release, null);
     assert.equal(channel.web_alarm_ack, false);
-    assert.equal(db.login("admin", "SGS@1234").alarmReleases["002"], undefined);
     const [latest] = db.alarmReleaseRows("002");
     assert.equal(latest.active, 0);
     assert.ok(latest.cleared_at);

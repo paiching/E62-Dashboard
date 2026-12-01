@@ -30,10 +30,6 @@ export interface ReportFilter {
   state?: string;
   from?: string;
   to?: string;
-  applicant?: string;
-  phone?: string;
-  email?: string;
-  site?: string;
   limit?: number;
   offset?: number;
 }
@@ -110,6 +106,64 @@ export interface TrendResult {
   from: string;
   to: string;
   channels: TrendSeries[];
+}
+export interface AlarmHistoryFilter {
+  /** ISO timestamps. */
+  from: string;
+  to: string;
+  query?: string;
+  state?: string;
+  limit?: number;
+  offset?: number;
+}
+/** Whether an alarm was pushed to LINE: sent, failed, or LINE turned off. */
+export interface LineNotice {
+  status: "sent" | "failed" | "off";
+  message: string;
+  sentAt: string;
+}
+export interface ReleaseNotice {
+  reason: string;
+  username: string;
+  displayName: string;
+  releasedAt: string;
+}
+/** LINE pushes and releases of one channel within a time range. */
+export interface AlarmNotices {
+  lines: LineNotice[];
+  releases: ReleaseNotice[];
+}
+/** One run of consecutive abnormal readings of a channel. */
+export interface AlarmHistoryRow {
+  id: string;
+  name: string;
+  unit: string;
+  state: "alarm" | "error";
+  start: string;
+  end: string;
+  /** Still abnormal at the channel's latest reading. */
+  ongoing: boolean;
+  count: number;
+  min: number | null;
+  max: number | null;
+  low: number | null;
+  high: number | null;
+  reason: string;
+  /** A later part of the same alarm; LINE and release are on its first part. */
+  continued?: boolean;
+  /** The whole alarm is still going on. */
+  alarmOngoing?: boolean;
+  line?: LineNotice | null;
+  release: ReleaseNotice | null;
+}
+export interface AlarmHistoryResult {
+  from: string;
+  to: string;
+  rows: AlarmHistoryRow[];
+  total: number;
+  counts: { all: number; alarm: number; error: number };
+  limit: number;
+  offset: number;
 }
 /** The channel secret itself never leaves the main process. */
 export interface LineSettings {
@@ -190,7 +244,16 @@ interface C62DatabaseBridge {
     token: string,
     body: string,
     test?: boolean,
-  ): Promise<{ sent: boolean; message: string }>;
+    channels?: Array<{ id: string; state: string }>,
+  ): Promise<{ sent: boolean; skipped?: boolean; message: string }>;
+  currentLineNotifications?(
+    token: string,
+    ids: string[],
+  ): Promise<Record<string, LineNotice | null>>;
+  queryAlarmNotices?(
+    token: string,
+    filter: { ids: string[]; from: string; to: string },
+  ): Promise<Record<string, AlarmNotices>>;
   cleanupHistory(token: string): Promise<CleanupResult>;
   login(username: string, password: string): Promise<DatabaseLogin>;
   logout(token: string): Promise<void>;
@@ -246,6 +309,10 @@ interface C62DatabaseBridge {
   ): Promise<{ canceled: boolean; filePath?: string; rowCount?: number }>;
   queryAuditLog?(token: string, filter: AuditFilter): Promise<AuditResult>;
   queryTrendHistory?(token: string, filter: TrendFilter): Promise<TrendResult>;
+  queryAlarmHistory?(
+    token: string,
+    filter: AlarmHistoryFilter,
+  ): Promise<AlarmHistoryResult>;
   exportAuditLog?(
     token: string,
     filter: AuditFilter,
@@ -290,8 +357,23 @@ export class DatabaseService {
   saveLineSettings(token: string, input: LineSettingsInput) {
     return window.c62Db?.saveLineSettings?.(token, input);
   }
-  notifyLine(token: string, body: string, test = false) {
-    return window.c62Db?.notifyLine?.(token, body, test);
+  notifyLine(
+    token: string,
+    body: string,
+    test = false,
+    channels: Array<{ id: string; state: string }> = [],
+  ) {
+    return window.c62Db?.notifyLine?.(token, body, test, channels);
+  }
+  async queryAlarmNotices(
+    token: string,
+    filter: { ids: string[]; from: string; to: string },
+  ) {
+    return (await window.c62Db?.queryAlarmNotices?.(token, filter)) ?? {};
+  }
+  /** Older desktop builds lack this; the page then shows no LINE status. */
+  async currentLineNotifications(token: string, ids: string[]) {
+    return (await window.c62Db?.currentLineNotifications?.(token, ids)) ?? {};
   }
   notify(token: string, body: string, test = false) {
     return window.c62Db?.notify(token, body, test);
@@ -360,6 +442,11 @@ export class DatabaseService {
   }
   exportReport(token: string, filter: ReportFilter) {
     return window.c62Db?.exportReport(token, filter);
+  }
+  queryAlarmHistory(token: string, filter: AlarmHistoryFilter) {
+    if (!window.c62Db?.queryAlarmHistory)
+      throw new Error("桌面連線模組版本過舊，請重新啟動桌面程式");
+    return window.c62Db.queryAlarmHistory(token, filter);
   }
   queryTrendHistory(token: string, filter: TrendFilter) {
     if (!window.c62Db?.queryTrendHistory)

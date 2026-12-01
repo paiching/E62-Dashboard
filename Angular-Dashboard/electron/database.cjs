@@ -64,6 +64,8 @@ function initializeDatabase(userDataPath, forceMockMode = false) {
     CREATE TABLE IF NOT EXISTS ingest_log(id INTEGER PRIMARY KEY AUTOINCREMENT,batch_id TEXT NOT NULL UNIQUE,source TEXT NOT NULL,source_url TEXT,channel_count INTEGER NOT NULL,received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,status TEXT NOT NULL,error_message TEXT);
     CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,occurred_at TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',display_name TEXT NOT NULL DEFAULT '',category TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '',result TEXT NOT NULL DEFAULT 'success');
     CREATE INDEX IF NOT EXISTS idx_audit_log_time ON audit_log(occurred_at DESC);
+    CREATE TABLE IF NOT EXISTS line_notifications(id INTEGER PRIMARY KEY AUTOINCREMENT,channel_id TEXT NOT NULL,state TEXT NOT NULL DEFAULT '',status TEXT NOT NULL,message TEXT NOT NULL DEFAULT '',sent_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_line_notifications_channel ON line_notifications(channel_id,sent_at DESC);
   `);
   const userColumns = new Set(
     database
@@ -344,6 +346,8 @@ function seedDatabase() {
   describePermissions(CATALOG, []);
   // Replaced by the test action of each notification card.
   database.prepare("DELETE FROM permissions WHERE code='tests.run'").run();
+  // The report applicant / phone / email / site fields were removed.
+  database.prepare("DELETE FROM permissions WHERE code='reports.export-info'").run();
   // Refresh is automatic only; role grants for it go with the permission.
   database
     .prepare(
@@ -1019,11 +1023,8 @@ function normalizeFontSizes(value) {
 }
 const RELEASE_REASON_MAX_LENGTH = 60;
 const RELEASE_REASON_MAX_COUNT = 50;
-// A release silences a channel for one minute; if it is still out of range
-// after that, the alarm fires again.
-const ALARM_RELEASE_DURATION_MS = 60_000;
-const releaseCutoff = (now = Date.now()) =>
-  new Date(now - ALARM_RELEASE_DURATION_MS).toISOString();
+// A release lasts until the channel recovers (or reads outside its limits,
+// which is a new alarm); only the next alarm needs a new release.
 function normalizeReleaseReason(value) {
   const reason = String(value ?? "").trim().replace(/\s+/g, " ");
   if (!reason) throw new Error("請輸入解除理由");
@@ -1148,9 +1149,9 @@ function alarmReleasesObject() {
   return Object.fromEntries(
     database
       .prepare(
-        "SELECT channel_id,release_reason,username,display_name,released_at FROM alarm_releases WHERE active=1 AND released_at>?",
+        "SELECT channel_id,release_reason,username,display_name,released_at FROM alarm_releases WHERE active=1",
       )
-      .all(releaseCutoff())
+      .all()
       .map((row) => [
         row.channel_id,
         {
@@ -1532,7 +1533,7 @@ function hydrateChannels(channels, now = Date.now()) {
     "SELECT MIN(pv) AS min,MAX(pv) AS max,AVG(pv) AS avg,COUNT(pv) AS count FROM sensor_readings WHERE channel_id=? AND recorded_at>=?",
   );
   const history = database.prepare(
-    "SELECT recorded_at AS time,pv AS value FROM sensor_readings WHERE channel_id=? AND pv IS NOT NULL ORDER BY recorded_at DESC,id DESC LIMIT 500",
+    "SELECT recorded_at AS time,pv AS value,state,alarm_low AS low,alarm_high AS high FROM sensor_readings WHERE channel_id=? AND pv IS NOT NULL ORDER BY recorded_at DESC,id DESC LIMIT 500",
   );
   const releases = alarmReleasesObject();
   const latches = alarmLatchesObject();
@@ -1578,16 +1579,11 @@ function ingestSnapshot(snapshot, source = "api", sourceUrl = null) {
   const clearRelease = database.prepare(
     "UPDATE alarm_releases SET active=0,cleared_at=? WHERE channel_id=? AND active=1",
   );
-  const expireReleases = database.prepare(
-    "UPDATE alarm_releases SET active=0,cleared_at=? WHERE active=1 AND released_at<=?",
-  );
   const insert = database.prepare(
     "INSERT INTO sensor_readings(batch_id,channel_id,pv,sv,state,alarm_low,alarm_high,recorded_at,source,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
   );
   database.exec("BEGIN IMMEDIATE");
   try {
-    const nowIso = new Date().toISOString();
-    expireReleases.run(nowIso, releaseCutoff());
     for (const channel of channels) {
       const id = String(channel.id ?? "").trim();
       if (!id) throw new Error("API Channel 缺少 id");
@@ -1640,6 +1636,9 @@ function ingestSnapshot(snapshot, source = "api", sourceUrl = null) {
         "DELETE FROM sensor_readings WHERE recorded_at < datetime('now', ?)",
       )
       .run(`-${days} days`);
+    database
+      .prepare("DELETE FROM line_notifications WHERE sent_at < ?")
+      .run(new Date(Date.now() - days * 86_400_000).toISOString());
     database.exec("COMMIT");
   } catch (error) {
     database.exec("ROLLBACK");
@@ -2047,6 +2046,288 @@ function queryTrendHistory(token, filter = {}) {
   });
   return { from, to, channels };
 }
+const LINE_STATUSES = ["sent", "failed", "off"];
+/**
+ * Keeps one row per channel for each LINE alarm push (not tests), so the
+ * 警報紀錄 page can show whether an alarm was notified.
+ * `result` is what the LINE notifier returned.
+ */
+function recordLineNotifications(token, channels, result) {
+  if (!sessions.get(token) || !Array.isArray(channels)) return 0;
+  const status = result?.skipped ? "off" : result?.sent ? "sent" : "failed";
+  const insert = database.prepare(
+    "INSERT INTO line_notifications(channel_id,state,status,message,sent_at) VALUES(?,?,?,?,?)",
+  );
+  const sentAt = new Date().toISOString();
+  let count = 0;
+  for (const channel of channels.slice(0, 500)) {
+    const id = String(channel?.id ?? "").trim();
+    if (!id) continue;
+    insert.run(
+      id,
+      ["alarm", "error"].includes(channel.state) ? channel.state : "",
+      status,
+      String(result?.message ?? "").slice(0, 500),
+      sentAt,
+    );
+    count += 1;
+  }
+  return count;
+}
+/**
+ * The LINE outcome for a channel between two times: the latest successful
+ * push, else the latest failure, else "LINE 通知已關閉".
+ */
+function lineNotificationBetween(channelId, from, to) {
+  const rows = database
+    .prepare(
+      "SELECT status,message,sent_at FROM line_notifications WHERE channel_id=? AND sent_at>=? AND sent_at<=? ORDER BY sent_at DESC",
+    )
+    .all(String(channelId), from, to);
+  const pick = LINE_STATUSES.map((status) =>
+    rows.find((row) => row.status === status),
+  ).find(Boolean);
+  return pick
+    ? { status: pick.status, message: pick.message, sentAt: pick.sent_at }
+    : null;
+}
+/**
+ * LINE pushes and alarm releases of some channels between two times, for the
+ * trend chart's abnormal events and detail dialog.
+ */
+function queryAlarmNotices(token, filter = {}) {
+  requireSession(token, ["trends.chart", "alarms.view"]);
+  const from = normalizeDate(filter.from),
+    to = normalizeDate(filter.to);
+  if (!from || !to || from > to) return {};
+  const ids = [...new Set((Array.isArray(filter.ids) ? filter.ids : []).map(String))]
+    .filter(Boolean)
+    .slice(0, TREND_MAX_CHANNELS);
+  const lines = database.prepare(
+    "SELECT status,message,sent_at FROM line_notifications WHERE channel_id=? AND sent_at>=? AND sent_at<=? ORDER BY sent_at",
+  );
+  const releases = database.prepare(
+    "SELECT release_reason,username,display_name,released_at FROM alarm_releases WHERE channel_id=? AND released_at>=? AND released_at<=? ORDER BY released_at",
+  );
+  const result = {};
+  for (const id of ids)
+    result[id] = {
+      lines: lines.all(id, from, to).map((row) => ({
+        status: row.status,
+        message: row.message,
+        sentAt: row.sent_at,
+      })),
+      releases: releases.all(id, from, to).map((row) => ({
+        reason: row.release_reason,
+        username: row.username,
+        displayName: row.display_name,
+        releasedAt: row.released_at,
+      })),
+    };
+  return result;
+}
+/**
+ * Channels whose current alarm has not been pushed to LINE yet. An alarm is
+ * notified once, when it first appears; a restart or a change between 警報 and
+ * 異常 within the same alarm does not notify again.
+ */
+function channelsToNotify(channels) {
+  if (!Array.isArray(channels)) return [];
+  const lastNormal = database.prepare(
+    "SELECT recorded_at FROM sensor_readings WHERE channel_id=? AND state='ok' ORDER BY recorded_at DESC LIMIT 1",
+  );
+  const sent = database.prepare(
+    "SELECT 1 FROM line_notifications WHERE channel_id=? AND status='sent' AND sent_at>=? LIMIT 1",
+  );
+  return channels.filter((channel) => {
+    const id = String(channel?.id ?? "").trim();
+    if (!id) return false;
+    return !sent.get(id, lastNormal.get(id)?.recorded_at ?? "");
+  });
+}
+/** LINE outcome of each channel's current abnormal episode. */
+function currentLineNotifications(token, ids) {
+  requireSession(token, "alarms.view");
+  const lastNormal = database.prepare(
+    "SELECT recorded_at FROM sensor_readings WHERE channel_id=? AND state='ok' ORDER BY recorded_at DESC LIMIT 1",
+  );
+  const until = new Date(Date.now() + 86_400_000).toISOString();
+  const result = {};
+  for (const id of (Array.isArray(ids) ? ids : []).slice(0, 500).map(String)) {
+    const since = lastNormal.get(id)?.recorded_at ?? "";
+    result[id] = lineNotificationBetween(id, since, until);
+  }
+  return result;
+}
+/**
+ * Past alarms and faults between two times. Consecutive abnormal readings of
+ * one channel in the same state form one event (gaps-and-islands), with any
+ * release made while it lasted.
+ */
+function queryAlarmHistory(token, filter = {}) {
+  requireSession(token, "alarms.history");
+  const from = normalizeDate(filter.from),
+    to = normalizeDate(filter.to);
+  if (!from || !to) throw new Error("請選擇開始與結束時間");
+  if (from > to) throw new Error("開始時間不可晚於結束時間");
+  if (Date.parse(to) - Date.parse(from) > TREND_MAX_RANGE_MS)
+    throw new Error("查詢區間最長 31 天，請縮短時間範圍");
+  const values = [from, to];
+  let channelSql = "";
+  const query = String(filter.query ?? "").trim();
+  if (query) {
+    const like = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    channelSql =
+      " AND channel_id IN (SELECT c.channel_id FROM sensor_channels c LEFT JOIN channel_names n ON n.channel_id=c.channel_id WHERE c.channel_id LIKE ? ESCAPE '\\' OR ('CH' || c.channel_id) LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR n.name LIKE ? ESCAPE '\\')";
+    values.push(like, like, like, like);
+  }
+  // Only abnormal readings are read (via the state index); each one looks up
+  // the channel's previous reading in the range, and starts a new event when
+  // that reading had another state. Normal readings are never scanned, so a
+  // month of history stays fast.
+  const readings = database
+    .prepare(
+      `SELECT r.id,r.channel_id,r.state,r.pv,r.recorded_at,
+        (SELECT p.state FROM sensor_readings p
+          WHERE p.channel_id=r.channel_id AND p.recorded_at<=r.recorded_at AND p.recorded_at>=?
+            AND (p.recorded_at<r.recorded_at OR p.id<r.id)
+          ORDER BY p.recorded_at DESC LIMIT 1) AS previous
+      FROM sensor_readings r
+      WHERE r.state IN ('alarm','error') AND r.recorded_at>=? AND r.recorded_at<=?${channelSql.replace(/channel_id IN/, "r.channel_id IN")}
+      ORDER BY r.channel_id,r.recorded_at,r.id`,
+    )
+    .all(from, ...values);
+  const events = [];
+  let current = null;
+  let lastEpisode = null;
+  for (const reading of readings) {
+    if (
+      !current ||
+      current.id !== reading.channel_id ||
+      reading.previous !== reading.state
+    ) {
+      const continues =
+        current?.id === reading.channel_id &&
+        ["alarm", "error"].includes(reading.previous);
+      current = {
+        id: reading.channel_id,
+        state: reading.state,
+        start: reading.recorded_at,
+        end: reading.recorded_at,
+        count: 0,
+        min: null,
+        max: null,
+        firstId: reading.id,
+        // 警報 turning into 異常 (or back) without recovering is the same alarm.
+        episode: continues ? current.episode : null,
+      };
+      if (!current.episode) {
+        current.episode = {
+          id: reading.channel_id,
+          start: reading.recorded_at,
+          end: reading.recorded_at,
+          last: null,
+          nextStart: null,
+        };
+        // The previous alarm of this channel ends its release window here.
+        if (lastEpisode?.id === reading.channel_id)
+          lastEpisode.nextStart = reading.recorded_at;
+        lastEpisode = current.episode;
+      }
+      events.push(current);
+    }
+    current.end = reading.recorded_at;
+    current.episode.end = reading.recorded_at;
+    current.episode.last = current;
+    current.count += 1;
+    if (reading.pv !== null) {
+      current.min = current.min === null ? reading.pv : Math.min(current.min, reading.pv);
+      current.max = current.max === null ? reading.pv : Math.max(current.max, reading.pv);
+    }
+  }
+  const counts = { all: events.length, alarm: 0, error: 0 };
+  for (const event of events) if (event.state in counts) counts[event.state] += 1;
+  const state = ["alarm", "error"].includes(filter.state) ? filter.state : "all";
+  const matching = events
+    .filter((event) => state === "all" || event.state === state)
+    .sort(
+      (a, b) =>
+        b.start.localeCompare(a.start) ||
+        Number(a.id) - Number(b.id) ||
+        String(a.id).localeCompare(String(b.id)),
+    );
+  const limit = Math.min(500, Math.max(1, Number(filter.limit) || 50)),
+    offset = Math.max(0, Number(filter.offset) || 0);
+  const page = matching.slice(offset, offset + limit);
+  const names = channelNamesObject();
+  const channelRow = database.prepare(
+    "SELECT name,last_state,last_seen_at,raw_json FROM sensor_channels WHERE channel_id=?",
+  );
+  const firstReading = database.prepare(
+    "SELECT pv,alarm_low,alarm_high,raw_json FROM sensor_readings WHERE id=?",
+  );
+  const releases = database.prepare(
+    "SELECT release_reason,username,display_name,released_at FROM alarm_releases WHERE channel_id=? AND released_at>=? AND released_at<=? ORDER BY released_at",
+  );
+  const rows = page.map((event) => {
+    const channel = channelRow.get(event.id) ?? {};
+    const first = firstReading.get(event.firstId) ?? {};
+    const raw = parseJson(first.raw_json ?? channel.raw_json, {});
+    const episode = event.episode;
+    const isFirst = episode.start === event.start;
+    const episodeOngoing =
+      channel.last_state === episode.last.state &&
+      channel.last_seen_at === episode.end;
+    // A release belongs to the latest alarm that began before it: made while
+    // the alarm lasted, or later while it was kept (保留警報) after a limit
+    // change made the readings look normal.
+    const until = episode.nextStart ?? "9999-12-31T23:59:59.999Z";
+    const release = isFirst ? releases.get(event.id, episode.start, until) : null;
+    return {
+      id: event.id,
+      name: names[event.id] ?? channel.name ?? "",
+      unit: channelUnit(raw),
+      state: event.state,
+      start: event.start,
+      end: event.end,
+      ongoing:
+        channel.last_state === event.state && channel.last_seen_at === event.end,
+      count: event.count,
+      min: event.min,
+      max: event.max,
+      low: first.alarm_low ?? null,
+      high: first.alarm_high ?? null,
+      reason:
+        channelReason({
+          ...raw,
+          pv: first.pv,
+          web_lo: first.alarm_low,
+          web_hi: first.alarm_high,
+        }) || (event.state === "error" ? "Sensor 異常" : "警報"),
+      // The push follows detection by a moment; allow for that and for a
+      // device clock a little off the PC's.
+      // Later parts of the same alarm carry no LINE or release of their own.
+      continued: !isFirst,
+      alarmOngoing: episodeOngoing,
+      line: isFirst
+        ? lineNotificationBetween(
+            event.id,
+            new Date(Date.parse(episode.start) - 120_000).toISOString(),
+            new Date(Date.parse(episode.end) + 120_000).toISOString(),
+          )
+        : null,
+      release: release
+        ? {
+            reason: release.release_reason,
+            username: release.username,
+            displayName: release.display_name,
+            releasedAt: release.released_at,
+          }
+        : null,
+    };
+  });
+  return { from, to, rows, total: matching.length, counts, limit, offset };
+}
 function csvCell(value) {
   const text = value == null ? "" : String(value);
   // SQLite numeric values are safe; only text needs formula-prefix protection.
@@ -2103,16 +2384,15 @@ async function exportReport(token, filter, browserWindow, dialog) {
     "記錄時間",
     "來源",
   ];
+  const exporter = sessions.get(token);
   const metadata = [
     [
-      "申請人",
-      filter.applicant,
-      "開始時間",
-      exportTimeBoundary(filter.from, false),
+      "匯出人員",
+      exporter ? `${exporter.displayName}（${exporter.username}）` : "",
     ],
-    ["手機", filter.phone, "結束時間", exportTimeBoundary(filter.to, true)],
-    ["信箱", filter.email, "報表時間", exportTimestamp()],
-    ["場域", filter.site],
+    ["開始時間", exportTimeBoundary(filter.from, false)],
+    ["結束時間", exportTimeBoundary(filter.to, true)],
+    ["報表時間", exportTimestamp()],
   ];
   const content = `\ufeff${header.map(csvCell).join(",")}\r\n${rows.map((row) => [row.id, row.name, row.state, row.reason ?? "", row.pv, row.sv, row.unit, row.low, row.high, row.time, row.source].map(csvCell).join(",")).join("\r\n")}\r\n\r\n${metadata.map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
   fs.writeFileSync(result.filePath, content, "utf8");
@@ -2617,7 +2897,6 @@ const exported = {
   alarmRecordCounts,
   alarmLatchesObject,
   saveAlarmLatches,
-  ALARM_RELEASE_DURATION_MS,
   alarmReleaseRows,
   exportAlarmReleases,
   ingestSnapshotAuthorized,
@@ -2626,6 +2905,11 @@ const exported = {
   latestSnapshot,
   queryReport,
   queryTrendHistory,
+  queryAlarmHistory,
+  recordLineNotifications,
+  currentLineNotifications,
+  queryAlarmNotices,
+  channelsToNotify,
   exportReport,
   queryAuditLog,
   exportAuditLog,

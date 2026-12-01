@@ -29,7 +29,6 @@ import {
   channelType,
   channelTypeLabel,
   channelUnit,
-  alarmReleaseExpired,
   outsideLimits,
 } from "./dashboard.model";
 import { createMockChannels, MockMode } from "./mock-data";
@@ -38,6 +37,12 @@ import {
   AccountRole,
   DatabaseMenu,
   DatabaseService,
+  AlarmHistoryFilter,
+  AlarmHistoryResult,
+  AlarmHistoryRow,
+  LineNotice,
+  AlarmNotices,
+  ReleaseNotice,
   AuditFilter,
   AuditRow,
   LineSettings,
@@ -146,6 +151,8 @@ interface TrendMarker {
   reason: string;
   low: number | null;
   high: number | null;
+  /** Set when the alarm this reading belongs to was released. */
+  release: ReleaseNotice | null;
 }
 /** The small chart in the detail dialog: readings around one marker. */
 interface TrendDetailChart {
@@ -168,9 +175,34 @@ interface TrendEvent {
   count: number;
   reason: string;
   peak: number | null;
+  /** Still abnormal at the latest reading. */
+  ongoing: boolean;
+  /** A later part of the same alarm (警報 turned 異常 or back, no recovery). */
+  continued: boolean;
+  /** The whole alarm this part belongs to is still going on. */
+  alarmOngoing: boolean;
+  /** LINE and release of the whole alarm; also set on its later parts. */
+  line: LineNotice | null;
+  release: ReleaseNotice | null;
+}
+/** The alarm range drawn when only one channel is charted. */
+interface TrendLimits {
+  band: string;
+  high: { path: string; y: number; label: string } | null;
+  low: { path: string; y: number; label: string } | null;
+}
+/** A vertical line on the chart where an alarm was released. */
+interface TrendReleaseLine {
+  x: number;
+  series: number;
+  channelId: string;
+  name: string;
+  release: ReleaseNotice;
 }
 interface TrendCache {
   bounds: TrendBounds;
+  limits: TrendLimits | null;
+  releases: TrendReleaseLine[];
   lines: Array<{
     path: string;
     markers: TrendMarker[];
@@ -446,7 +478,6 @@ export class AppComponent implements OnInit, OnDestroy {
   nextRefreshAt = this.alignedRefreshAt(Date.now(), Date.now());
   private clockTimer = window.setInterval(() => {
     this.clock = new Date();
-    this.expireAlarmReleases();
     if (!this.refreshing && this.clock.getTime() >= this.nextRefreshAt)
       void this.refreshData();
   }, 1000);
@@ -517,10 +548,6 @@ export class AppComponent implements OnInit, OnDestroy {
   channelStatus: "all" | SensorState = "all";
   channelDateFrom = "";
   channelDateTo = "";
-  reportApplicant = "";
-  reportPhone = "";
-  reportEmail = "";
-  reportSite = "";
   channelPage = 1;
   channelPageSize = 25;
   reportRows: SensorChannel[] = [];
@@ -736,6 +763,8 @@ export class AppComponent implements OnInit, OnDestroy {
     this.showPermittedView();
     if (view === "channels") void this.runReportQuery();
     if (view === "audit") void this.runAuditQuery();
+    if (view === "alarms") void this.refreshAlarmLineStatus();
+    if (view === "trends") void this.refreshTrendNotices();
     if (view === "permissions") this.selectPermissionTab(this.permissionTab);
     if (view === "settings") {
       void this.checkDatabaseConnection();
@@ -980,7 +1009,7 @@ export class AppComponent implements OnInit, OnDestroy {
           return {
             ...channel,
             history:
-              channel.pv === null
+              channel.pv == null
                 ? kept
                 : [...kept, { time: channel.time, value: channel.pv }].slice(
                     -500,
@@ -1001,6 +1030,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.alarmSnapshotReady = Boolean(this.session);
       this.syncAlarmSound();
       this.announceNewAlarms();
+      void this.refreshAlarmLineStatus();
+      void this.refreshTrendNotices();
     } catch (error) {
       if (sessionToken !== this.session?.token) return;
       this.syncError = error instanceof Error ? error.message : "資料同步失敗";
@@ -1038,22 +1069,8 @@ export class AppComponent implements OnInit, OnDestroy {
       .join("、");
     void this.emitAlarm(
       `偵測到 ${changed.length} 點新異常：${summary}${changed.length > 5 ? "…" : ""}`,
+      changed.map((channel) => ({ id: channel.id, state: this.state(channel) })),
     );
-  }
-  /** Re-arm alarms the moment a one-minute release runs out, not at the next poll. */
-  private expireAlarmReleases(): void {
-    if (!this.session) return;
-    const expired = Object.keys(this.alarmReleases).filter((id) =>
-      alarmReleaseExpired(this.alarmReleases[id]),
-    );
-    if (!expired.length) return;
-    this.refreshLimitDisplay();
-    if (this.selectedSensor && expired.includes(this.selectedSensor.id)) {
-      this.modalMessage = "解除已滿一分鐘，警報原因仍存在，已重新警報";
-      this.modalFailed = true;
-    }
-    this.syncAlarmSound();
-    this.announceNewAlarms();
   }
   /** Both live modes read a device API; browser preview falls back to mock. */
   get isLiveMode(): boolean {
@@ -1446,15 +1463,9 @@ export class AppComponent implements OnInit, OnDestroy {
           alarm_release: null,
           alarm_latch: latch,
         }) !== "ok";
-      // A release lasts one minute and only while abnormal; recovery, expiry
-      // or a reading outside the limits re-arms the alarm.
-      const held = releases[channel.id];
-      if (
-        !abnormal ||
-        outsideLimits(next) ||
-        (held && alarmReleaseExpired(held))
-      )
-        delete releases[channel.id];
+      // A release lasts while abnormal; recovery or a reading outside the
+      // limits (a new alarm) ends it.
+      if (!abnormal || outsideLimits(next)) delete releases[channel.id];
       const release = releases[channel.id];
       const deviceAck = channel.web_alarm_ack && !channel.alarm_release;
       return {
@@ -1520,6 +1531,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (changed.length)
       void this.emitAlarm(
         `警報範圍已更新，偵測到 ${changed.length} 點新異常。`,
+        changed.map((channel) => ({ id: channel.id, state: this.state(channel) })),
       );
   }
   requestSaveSensorLimits(useDefault = false): void {
@@ -2089,6 +2101,286 @@ export class AppComponent implements OnInit, OnDestroy {
     return 1 - this.refreshCountdown / (this.pollIntervalMs / 1000);
   }
 
+  /** LINE outcome of each current alarm, by channel id. */
+  alarmLineStatus: Record<string, LineNotice | null> = {};
+  async refreshAlarmLineStatus(): Promise<void> {
+    if (
+      !this.session ||
+      !this.db.available ||
+      this.view !== "alarms" ||
+      this.alarmMode !== "current"
+    )
+      return;
+    const token = this.session.token;
+    const ids = this.channels
+      .filter((channel) => this.state(channel) !== "ok")
+      .map((channel) => channel.id);
+    try {
+      const status = ids.length
+        ? await this.db.currentLineNotifications(token, ids)
+        : {};
+      if (this.session?.token === token) this.alarmLineStatus = status;
+    } catch {
+      // The badge just stays as it was; alarms themselves are unaffected.
+    }
+  }
+  /** Tooltip text of a LINE badge. */
+  lineTip(notice: LineNotice | null | undefined): string {
+    if (!this.db.available) return "瀏覽器預覽不會發送 LINE 通知";
+    if (!notice) return "沒有 LINE 通知紀錄";
+    const time = this.formatTrendFullTime(notice.sentAt);
+    if (notice.status === "sent")
+      return `LINE 已通知（${time}）${notice.message ? `：${notice.message}` : ""}`;
+    if (notice.status === "failed")
+      return `LINE 通知失敗（${time}）：${notice.message}`;
+    return `LINE 通知未開啟，未發送（${time}）`;
+  }
+  /** 目前警報 shows the LINE badge only once something was sent or failed. */
+  lineNoticeShown(notice: LineNotice | null | undefined): boolean {
+    return notice?.status === "sent" || notice?.status === "failed";
+  }
+  lineLabel(notice: LineNotice | null | undefined): string {
+    if (notice?.status === "sent") return "已通知";
+    if (notice?.status === "failed") return "失敗";
+    return "未通知";
+  }
+  /** 目前警報 shows live channels; 歷史查詢 lists past events. */
+  alarmMode: "current" | "history" = "current";
+  alarmHistoryRange: TrendRange | "custom" = "24h";
+  /** datetime-local values (local time). */
+  alarmHistoryFrom = "";
+  alarmHistoryTo = "";
+  alarmHistoryQuery = "";
+  alarmHistoryRows: AlarmHistoryRow[] = [];
+  alarmHistoryTotal = 0;
+  alarmHistoryCounts = { all: 0, alarm: 0, error: 0 };
+  alarmHistoryPage = 1;
+  alarmHistoryPageSize = 50;
+  alarmHistoryLoading = false;
+  alarmHistoryMessage = "";
+  alarmHistoryFailed = false;
+  get alarmHistoryPageCount(): number {
+    return Math.max(1, Math.ceil(this.alarmHistoryTotal / this.alarmHistoryPageSize));
+  }
+  setAlarmMode(mode: "current" | "history"): void {
+    if (this.alarmMode === mode) return;
+    this.alarmMode = mode;
+    if (mode === "current") void this.refreshAlarmLineStatus();
+    if (mode === "history") {
+      if (!this.alarmHistoryFrom)
+        this.setAlarmHistoryRange(
+          this.alarmHistoryRange === "custom" ? "24h" : this.alarmHistoryRange,
+        );
+      else this.searchAlarmHistory();
+    }
+  }
+  /** Tabs filter the history list too. */
+  selectAlarmTab(key: AlarmFilter): void {
+    this.alarmFilter = key;
+    if (this.alarmMode === "history") this.searchAlarmHistory();
+  }
+  alarmTabCount(key: AlarmFilter): number {
+    if (this.alarmMode === "history") return this.alarmHistoryCounts[key];
+    return key === "all"
+      ? this.allAbnormalCount
+      : key === "alarm"
+        ? this.alarmCount
+        : this.errorCount;
+  }
+  setAlarmHistoryRange(range: TrendRange): void {
+    this.alarmHistoryRange = range;
+    const hours = { "1h": 1, "6h": 6, "24h": 24, "7d": 168 }[range];
+    const now = new Date();
+    this.alarmHistoryTo = this.toLocalInput(now);
+    this.alarmHistoryFrom = this.toLocalInput(
+      new Date(now.getTime() - hours * 3600_000),
+    );
+    this.searchAlarmHistory();
+  }
+  onAlarmHistoryTimeChange(): void {
+    this.alarmHistoryRange = "custom";
+  }
+  searchAlarmHistory(): void {
+    this.alarmHistoryPage = 1;
+    void this.runAlarmHistoryQuery();
+  }
+  async changeAlarmHistoryPage(page: number): Promise<void> {
+    this.alarmHistoryPage = Math.max(1, Math.min(this.alarmHistoryPageCount, page));
+    await this.runAlarmHistoryQuery();
+  }
+  async runAlarmHistoryQuery(): Promise<void> {
+    if (!this.session || !this.can("alarms.history")) return;
+    const from = new Date(this.alarmHistoryFrom),
+      to = new Date(this.alarmHistoryTo);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+      this.alarmHistoryFailed = true;
+      this.alarmHistoryMessage = "請選擇開始與結束時間";
+      return;
+    }
+    to.setSeconds(59, 999);
+    const filter: AlarmHistoryFilter = {
+      from: from.toISOString(),
+      to: to.toISOString(),
+      query: this.alarmHistoryQuery.trim(),
+      state: this.alarmFilter,
+      limit: this.alarmHistoryPageSize,
+      offset: (this.alarmHistoryPage - 1) * this.alarmHistoryPageSize,
+    };
+    const startedAt = performance.now();
+    this.alarmHistoryLoading = true;
+    this.alarmHistoryMessage = "";
+    this.alarmHistoryFailed = false;
+    try {
+      const result = this.db.available
+        ? await this.db.queryAlarmHistory(this.session.token, filter)
+        : this.previewAlarmHistory(filter);
+      this.alarmHistoryRows = result.rows;
+      this.alarmHistoryTotal = result.total;
+      this.alarmHistoryCounts = result.counts;
+      this.alarmHistoryMessage = `完成查詢，共 ${result.total} 筆，耗時 ${(performance.now() - startedAt).toFixed(1)} ms`;
+    } catch (error) {
+      this.alarmHistoryFailed = true;
+      this.alarmHistoryMessage =
+        error instanceof Error ? error.message : "警報紀錄查詢失敗";
+    } finally {
+      this.alarmHistoryLoading = false;
+    }
+  }
+  /** Browser preview: events from the same sample data as the trend chart. */
+  private previewAlarmHistory(filter: AlarmHistoryFilter): AlarmHistoryResult {
+    const text = (filter.query ?? "").toLocaleLowerCase("zh-TW");
+    const ids = this.channels
+      .filter(
+        (channel) =>
+          !text ||
+          `CH${channel.id} ${channel.name}`.toLocaleLowerCase("zh-TW").includes(text),
+      )
+      .map((channel) => channel.id);
+    const history = ids.length
+      ? this.previewTrendHistory({ ids, from: filter.from, to: filter.to })
+      : { channels: [] };
+    const events: AlarmHistoryRow[] = [];
+    for (const series of history.channels) {
+      const channel = this.channels.find((item) => item.id === series.id);
+      let current = null as AlarmHistoryRow | null;
+      let continues = false;
+      for (const point of series.points) {
+        if (point.state === "ok" || (current && current.state !== point.state)) {
+          continues = current !== null && point.state !== "ok";
+          current = null;
+        }
+        if (point.state === "ok") continue;
+        if (!current) {
+          current = {
+            id: series.id,
+            name: series.name,
+            unit: channel ? this.unit(channel) : "",
+            state: point.state,
+            start: point.time,
+            end: point.time,
+            ongoing: false,
+            count: 0,
+            min: null,
+            max: null,
+            low: point.low ?? null,
+            high: point.high ?? null,
+            reason: point.reason ?? "",
+            continued: continues,
+            release: null,
+          };
+          events.push(current);
+        }
+        current.end = point.time;
+        current.count += 1;
+        if (point.value !== null) {
+          current.min = current.min === null ? point.value : Math.min(current.min, point.value);
+          current.max = current.max === null ? point.value : Math.max(current.max, point.value);
+        }
+      }
+      const last = series.points.at(-1);
+      const tail = events.at(-1);
+      if (tail && last && tail.id === series.id && tail.end === last.time)
+        tail.ongoing = true;
+    }
+    const counts = {
+      all: events.length,
+      alarm: events.filter((event) => event.state === "alarm").length,
+      error: events.filter((event) => event.state === "error").length,
+    };
+    const matching = events
+      .filter((event) => filter.state === "all" || event.state === filter.state)
+      .sort((a, b) => b.start.localeCompare(a.start) || a.id.localeCompare(b.id));
+    const offset = filter.offset ?? 0,
+      limit = filter.limit ?? 50;
+    return {
+      from: filter.from,
+      to: filter.to,
+      rows: matching.slice(offset, offset + limit),
+      total: matching.length,
+      counts,
+      limit,
+      offset,
+    };
+  }
+  /** e.g. "3 分 20 秒"; one reading has no measurable length. */
+  alarmDuration(row: AlarmHistoryRow): string {
+    const seconds = Math.round((Date.parse(row.end) - Date.parse(row.start)) / 1000);
+    if (seconds <= 0) return "單筆";
+    const days = Math.floor(seconds / 86400),
+      hours = Math.floor((seconds % 86400) / 3600),
+      minutes = Math.floor((seconds % 3600) / 60),
+      rest = seconds % 60;
+    return [
+      days && `${days} 天`,
+      hours && `${hours} 小時`,
+      minutes && `${minutes} 分`,
+      !days && !hours && rest && `${rest} 秒`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  alarmValueRange(row: AlarmHistoryRow): string {
+    if (row.min === null || row.max === null) return "無讀值";
+    const unit = row.unit ? ` ${row.unit}` : "";
+    return row.min === row.max
+      ? `${row.min}${unit}`
+      : `${row.min} ～ ${row.max}${unit}`;
+  }
+  get canOpenAlarmInTrend(): boolean {
+    return this.canView("trends") && this.can("trends.chart");
+  }
+  /** From the sensor dialog: this channel alone, on the live chart. */
+  openSensorTrend(channel: SensorChannel): void {
+    if (!this.canOpenAlarmInTrend || this.limitsSaving) return;
+    this.selectedSensor = null;
+    this.selectedTrendIds = [channel.id];
+    this.trendMode = "live";
+    this.trendMessage = "";
+    this.navigate("trends");
+  }
+  get canOpenSensorFromTrend(): boolean {
+    return this.canView("overview") && this.can("sensor.detail");
+  }
+  /** From the trend legend: the dashboard, with this channel's dialog open. */
+  openSensorFromTrend(channel: SensorChannel): void {
+    if (!this.canOpenSensorFromTrend) return;
+    this.navigate("overview");
+    this.openSensor(channel);
+  }
+  /** Shows the event on the trend chart, with half an hour around it. */
+  openAlarmInTrend(row: AlarmHistoryRow): void {
+    if (!this.canOpenAlarmInTrend) return;
+    const margin = 30 * 60_000;
+    this.selectedTrendIds = [row.id];
+    this.trendMode = "history";
+    this.trendRange = "custom";
+    this.trendFrom = this.toLocalInput(new Date(Date.parse(row.start) - margin));
+    this.trendTo = this.toLocalInput(
+      new Date(Math.min(Date.now(), Date.parse(row.end) + margin)),
+    );
+    this.navigate("trends");
+    void this.runTrendQuery();
+  }
   get alarms(): SensorChannel[] {
     return this.channels.filter(
       (channel) =>
@@ -2142,10 +2434,6 @@ export class AppComponent implements OnInit, OnDestroy {
       state: this.channelStatus,
       from: this.channelDateFrom,
       to: this.channelDateTo,
-      applicant: this.reportApplicant.trim() || this.session?.username || "",
-      phone: this.reportPhone.trim(),
-      email: this.reportEmail.trim(),
-      site: this.reportSite.trim(),
       limit: includePage ? this.channelPageSize : undefined,
       offset: includePage
         ? (this.channelPage - 1) * this.channelPageSize
@@ -2226,24 +2514,14 @@ export class AppComponent implements OnInit, OnDestroy {
     );
     const metadata = [
       [
-        "申請人",
-        this.reportApplicant.trim() || this.session?.username || "",
-        "開始時間",
-        this.reportTimeBoundary(this.channelDateFrom, false),
+        "匯出人員",
+        this.session
+          ? `${this.session.displayName}（${this.session.username}）`
+          : "",
       ],
-      [
-        "手機",
-        this.reportPhone.trim(),
-        "結束時間",
-        this.reportTimeBoundary(this.channelDateTo, true),
-      ],
-      [
-        "信箱",
-        this.reportEmail.trim(),
-        "報表時間",
-        this.formatDateTime(new Date()),
-      ],
-      ["場域", this.reportSite.trim()],
+      ["開始時間", this.reportTimeBoundary(this.channelDateFrom, false)],
+      ["結束時間", this.reportTimeBoundary(this.channelDateTo, true)],
+      ["報表時間", this.formatDateTime(new Date())],
     ].map((row) =>
       row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(","),
     );
@@ -2548,6 +2826,88 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     return [...groups].map(([label, channels]) => ({ label, channels }));
   }
+  /** LINE pushes and releases of the charted channels, by channel id. */
+  trendNotices: Record<string, AlarmNotices> = {};
+  /** A queried range follows the channel selection; live only needs notices. */
+  private onTrendSelectionChange(): void {
+    if (this.trendMode === "history") void this.runTrendQuery();
+    else void this.refreshTrendNotices();
+  }
+  async refreshTrendNotices(): Promise<void> {
+    if (this.view !== "trends" || !this.session || !this.db.available) return;
+    const ids = [...this.selectedTrendIds];
+    let from: number, to: number;
+    if (this.trendMode === "history") {
+      if (!this.trendHistory) return;
+      from = Date.parse(this.trendHistory.from);
+      to = Date.parse(this.trendHistory.to);
+    } else {
+      const times = this.selectedTrendChannels
+        .flatMap((channel) => channel.history.slice(-this.trendPointLimit))
+        .map((point) => Date.parse(point.time))
+        .filter(Number.isFinite);
+      from = times.length ? Math.min(...times) : Date.now() - 3600_000;
+      to = Date.now();
+    }
+    const token = this.session.token;
+    try {
+      const notices = ids.length
+        ? await this.db.queryAlarmNotices(token, {
+            ids,
+            from: new Date(from - 120_000).toISOString(),
+            to: new Date(to + 120_000).toISOString(),
+          })
+        : {};
+      if (this.session?.token === token) this.trendNotices = notices;
+    } catch {
+      // Badges stay as they were; the chart itself is unaffected.
+    }
+  }
+  /** Browser preview has no records; it knows only the current release. */
+  private trendNoticesFor(id: string): AlarmNotices {
+    if (this.db.available) return this.trendNotices[id] ?? { lines: [], releases: [] };
+    const release = this.alarmReleases[id];
+    return { lines: [], releases: release ? [release as ReleaseNotice] : [] };
+  }
+  /** 已解除 / 未解除 (still abnormal) / 已恢復 (ended without a release). */
+  releaseStatus(
+    release: ReleaseNotice | null | undefined,
+    ongoing: boolean,
+  ): "released" | "open" | "recovered" {
+    return release ? "released" : ongoing ? "open" : "recovered";
+  }
+  releaseLabel(release: ReleaseNotice | null | undefined, ongoing: boolean): string {
+    return { released: "已解除", open: "未解除", recovered: "已恢復" }[
+      this.releaseStatus(release, ongoing)
+    ];
+  }
+  releaseIcon(release: ReleaseNotice | null | undefined, ongoing: boolean): string {
+    return { released: "check_circle", open: "notifications_active", recovered: "restart_alt" }[
+      this.releaseStatus(release, ongoing)
+    ];
+  }
+  releaseTip(release: ReleaseNotice | null | undefined, ongoing: boolean): string {
+    if (release)
+      return `已解除：${release.reason}（${release.displayName || release.username}，${this.formatTrendFullTime(release.releasedAt)}）`;
+    return ongoing
+      ? "尚未解除，警報仍在持續"
+      : "沒有人解除，讀值已自行恢復正常";
+  }
+  /** Released channels that are still abnormal (released until recovery). */
+  get releasedAlarms(): SensorChannel[] {
+    return this.channels.filter((channel) => {
+      if (!channel.alarm_release) return false;
+      const state = this.underlyingState(channel);
+      return (
+        state !== "ok" &&
+        (this.alarmFilter === "all" || state === this.alarmFilter)
+      );
+    });
+  }
+  /** The state a released channel would have without its release. */
+  underlyingState(channel: SensorChannel): SensorState {
+    return sensorState({ ...channel, alarm_release: null, web_alarm_ack: false });
+  }
   /** Alarm and fault channels first, then by number, up to 8. */
   autoSelectTrends(): void {
     const rank = (channel: SensorChannel) =>
@@ -2556,11 +2916,11 @@ export class AppComponent implements OnInit, OnDestroy {
       .sort((a, b) => rank(a) - rank(b))
       .slice(0, 8)
       .map((channel) => channel.id);
-    if (this.trendMode === "history") void this.runTrendQuery();
+    this.onTrendSelectionChange();
   }
   clearTrends(): void {
     this.selectedTrendIds = [];
-    if (this.trendMode === "history") void this.runTrendQuery();
+    this.onTrendSelectionChange();
   }
   /** Readings the live chart can draw now; the 保留點數 cap may be higher. */
   get trendAvailablePoints(): number {
@@ -2578,7 +2938,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.selectedTrendIds = [...this.selectedTrendIds, id];
     else return;
     // A queried range follows the channel selection.
-    if (this.trendMode === "history") void this.runTrendQuery();
+    this.onTrendSelectionChange();
   }
   readonly trendRanges: ReadonlyArray<{ key: TrendRange; label: string }> = [
     { key: "1h", label: "近 1 小時" },
@@ -2604,6 +2964,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.trendMode === mode) return;
     this.trendMode = mode;
     this.trendMessage = "";
+    if (mode === "live") void this.refreshTrendNotices();
     if (mode === "history") {
       if (!this.trendFrom) this.setTrendRange(this.trendRange === "custom" ? "24h" : this.trendRange);
       else void this.runTrendQuery();
@@ -2650,6 +3011,7 @@ export class AppComponent implements OnInit, OnDestroy {
         : this.previewTrendHistory(filter);
       if (this.trendMode !== "history") return;
       this.trendHistory = result;
+      void this.refreshTrendNotices();
       const points = result.channels.reduce((sum, item) => sum + item.total, 0);
       if (!points) {
         this.trendFailed = true;
@@ -2730,20 +3092,31 @@ export class AppComponent implements OnInit, OnDestroy {
         this.trendHistory?.channels.find((item) => item.id === channel.id)
           ?.points ?? []
       );
-    // Live history has no stored state; compare with the current limits.
+    // The desktop app keeps each reading's recorded state and limits, so an
+    // alarm stays marked after the limits change; the browser preview has
+    // neither and compares with the current limits.
     return channel.history.slice(-this.trendPointLimit).map((point) => {
+      const low = Number.isFinite(point.low) ? (point.low as number) : channel.web_lo,
+        high = Number.isFinite(point.high) ? (point.high as number) : channel.web_hi;
       const outside =
-        Number.isFinite(point.value) &&
-        (point.value < channel.web_lo || point.value > channel.web_hi);
+        Number.isFinite(point.value) && (point.value < low || point.value > high);
+      const state = point.state ?? (outside ? "alarm" : "ok");
       return {
         time: point.time,
         value: point.value,
-        state: outside ? "alarm" : "ok",
-        reason: outside
-          ? point.value > channel.web_hi
-            ? `高於警報上限 ${this.withUnitText(channel.web_hi, channel)}`
-            : `低於警報下限 ${this.withUnitText(channel.web_lo, channel)}`
-          : null,
+        state,
+        reason:
+          state === "ok"
+            ? null
+            : outside
+              ? point.value > high
+                ? `高於警報上限 ${this.withUnitText(high, channel)}`
+                : `低於警報下限 ${this.withUnitText(low, channel)}`
+              : state === "error"
+                ? "Sensor 異常"
+                : "警報",
+        low,
+        high,
       };
     });
   }
@@ -2761,6 +3134,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.trendPointLimit,
       this.fontSizes.trends,
       this.trendMarks,
+      this.trendNotices,
+      this.alarmReleases,
     ];
     if (
       this.trendCache &&
@@ -2783,6 +3158,22 @@ export class AppComponent implements OnInit, OnDestroy {
       .map((point) => point.value)
       .filter((value): value is number => Number.isFinite(value));
     const times = all.map((point) => Date.parse(point.time)).filter(Number.isFinite);
+    // With one channel the chart shows its alarm range; each reading keeps the
+    // limits in force at the time (history), else the current ones (live).
+    const single = series.length === 1 ? series[0] : null;
+    const limitsAt = (point?: TrendPoint) => ({
+      low: point?.low ?? single?.channel.web_lo ?? null,
+      high: point?.high ?? single?.channel.web_hi ?? null,
+    });
+    const limitSteps = single
+      ? (single.points.length ? single.points : [undefined]).map((point) => ({
+          time: point?.time,
+          ...limitsAt(point),
+        }))
+      : [];
+    for (const step of limitSteps)
+      for (const value of [step.low, step.high])
+        if (Number.isFinite(value)) values.push(value as number);
     const valueMin = values.length ? Math.min(...values) : 0;
     const valueMax = values.length ? Math.max(...values) : 1;
     const padding = Math.max(0.5, (valueMax - valueMin) * 0.1);
@@ -2799,6 +3190,20 @@ export class AppComponent implements OnInit, OnDestroy {
       minTime,
       maxTime: maxTime > minTime ? maxTime : minTime + 1000,
     };
+    const limits = single ? this.buildTrendLimits(single.channel, limitSteps, bounds) : null;
+    // Releases made within the chart's time span; a release after the latest
+    // reading sits on the right edge.
+    const releases: TrendReleaseLine[] = series.flatMap(({ channel }, seriesIndex) =>
+      this.trendNoticesFor(channel.id)
+        .releases.filter((release) => Date.parse(release.releasedAt) >= bounds.minTime)
+        .map((release) => ({
+          x: this.trendPointPosition(release.releasedAt, bounds.minValue, bounds).x,
+          series: seriesIndex,
+          channelId: channel.id,
+          name: channel.name,
+          release,
+        })),
+    );
     const marks = this.trendMarks;
     const shows = (state: TrendPoint["state"]) =>
       state !== "ok" && (marks === "all" || marks === state);
@@ -2832,6 +3237,7 @@ export class AppComponent implements OnInit, OnDestroy {
             reason: point.reason ?? "",
             low: point.low ?? (Number.isFinite(channel.web_lo) ? channel.web_lo : null),
             high: point.high ?? (Number.isFinite(channel.web_hi) ? channel.web_hi : null),
+            release: null,
           });
       }
       const last = [...points].reverse().find((point) => Number.isFinite(point.value));
@@ -2849,8 +3255,11 @@ export class AppComponent implements OnInit, OnDestroy {
     const events: TrendEvent[] = [];
     for (const { channel, points } of series) {
       let current: TrendEvent | null = null;
+      let continues = false;
       for (const point of points) {
         if (point.state === "ok" || (current && current.state !== point.state)) {
+          // A change between 警報 and 異常 keeps the same alarm going.
+          continues = current !== null && point.state !== "ok";
           if (current) events.push(current);
           current = null;
         }
@@ -2866,6 +3275,11 @@ export class AppComponent implements OnInit, OnDestroy {
             count: 0,
             reason: point.reason ?? "",
             peak: null,
+            ongoing: false,
+            continued: continues,
+            alarmOngoing: false,
+            line: null,
+            release: null,
           };
         current.end = point.time;
         current.count += 1;
@@ -2880,6 +3294,71 @@ export class AppComponent implements OnInit, OnDestroy {
       }
       if (current) events.push(current);
     }
+    // LINE pushes and releases made while each event lasted.
+    const recent =
+      this.trendMode === "live" ||
+      (this.trendHistory !== null &&
+        Date.parse(this.trendHistory.to) >= Date.now() - 5 * 60_000);
+    for (const event of events) {
+      const item = series.find((entry) => entry.channel.id === event.id);
+      const lastTime = item?.points.at(-1)?.time;
+      event.ongoing =
+        recent &&
+        event.end === lastTime &&
+        !!item &&
+        this.underlyingState(item.channel) !== "ok";
+    }
+    // Group the parts of each alarm; events are in time order per channel.
+    const alarms: TrendEvent[][] = [];
+    for (const event of events) {
+      const last = alarms.at(-1);
+      if (event.continued && last && last[0].id === event.id) last.push(event);
+      else alarms.push([event]);
+    }
+    for (const [alarmIndex, parts] of alarms.entries()) {
+      const first = parts[0],
+        final = parts[parts.length - 1];
+      // The channel's next alarm closes this one's release window.
+      const next = alarms
+        .slice(alarmIndex + 1)
+        .find((other) => other[0].id === first.id)?.[0];
+      const ongoing = final.ongoing;
+      const notices = this.trendNoticesFor(first.id);
+      const start = Date.parse(first.start),
+        end = ongoing ? Date.now() : Date.parse(final.end);
+      const within = (time: string, before: number, after: number) => {
+        const at = Date.parse(time);
+        return at >= start - before && at <= end + after;
+      };
+      const pushes = notices.lines.filter((line) => within(line.sentAt, 120_000, 120_000));
+      const line =
+        (["sent", "failed", "off"] as const)
+          .map((status) => pushes.filter((item) => item.status === status).at(-1))
+          .find(Boolean) ?? null;
+      // A release belongs to the latest alarm that began before it: made
+      // while the alarm lasted, or later while it was kept (保留警報) after a
+      // limit change made the readings look normal.
+      const release =
+        notices.releases.find((item) => {
+          const at = Date.parse(item.releasedAt);
+          return at >= start && (!next || at < Date.parse(next.start));
+        }) ?? null;
+      for (const part of parts) {
+        part.line = line;
+        part.release = release;
+        part.alarmOngoing = ongoing;
+      }
+      if (release) {
+        // Its abnormal points are drawn as released (white with a red ring).
+        const from = Date.parse(first.start),
+          to = Date.parse(final.end);
+        for (const marker of lines.flatMap((item) => item.markers)) {
+          const at = Date.parse(marker.time);
+          if (marker.channelId === first.id && at >= from && at <= to)
+            marker.release = release;
+        }
+      }
+    }
     events.sort((a, b) => b.start.localeCompare(a.start));
     const markers = lines
       .flatMap((line) => line.markers)
@@ -2889,6 +3368,8 @@ export class AppComponent implements OnInit, OnDestroy {
       );
     return {
       bounds,
+      limits,
+      releases,
       lines,
       events: events.filter((event) => shows(event.state)),
       allEvents: events,
@@ -2905,14 +3386,51 @@ export class AppComponent implements OnInit, OnDestroy {
   private trendSwipeX: number | null = null;
 
   /** Picks the nearest marker, so dense points are still easy to hit. */
-  private trendMarkerAt(event: MouseEvent): TrendMarker | null {
+  /** Pointer position in the chart's viewBox units, and a 14-pixel reach. */
+  private trendPointer(
+    event: MouseEvent,
+  ): { x: number; y: number; reach: number } | null {
     const svg = event.currentTarget as SVGSVGElement | null;
     const rect = svg?.getBoundingClientRect();
     if (!rect || !rect.width || !rect.height) return null;
-    const x = ((event.clientX - rect.left) / rect.width) * 1000;
-    const y = ((event.clientY - rect.top) / rect.height) * this.trendPlot.height;
-    // About 14 screen pixels, whatever the chart's rendered size.
-    const reach = (14 / rect.width) * 1000;
+    return {
+      x: ((event.clientX - rect.left) / rect.width) * 1000,
+      y: ((event.clientY - rect.top) / rect.height) * this.trendPlot.height,
+      reach: (14 / rect.width) * 1000,
+    };
+  }
+  /** The release line under the pointer, when no abnormal point is closer. */
+  trendHoverRelease: TrendReleaseLine | null = null;
+  get trendReleaseLines(): TrendReleaseLine[] {
+    return this.trendData.releases;
+  }
+  private trendReleaseAt(event: MouseEvent): TrendReleaseLine | null {
+    const pointer = this.trendPointer(event);
+    if (!pointer || pointer.y < 22 || pointer.y > 382) return null;
+    let best: TrendReleaseLine | null = null,
+      bestDistance = pointer.reach / 2;
+    for (const line of this.trendData.releases) {
+      const distance = Math.abs(line.x - pointer.x);
+      if (distance <= bestDistance) {
+        best = line;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+  trendReleaseTooltipStyle(line: TrendReleaseLine): Record<string, string> {
+    const left = line.x / 10;
+    const shiftX = left > 80 ? "calc(-100% - 10px)" : "10px";
+    return { left: `${left}%`, top: "12%", transform: `translateX(${shiftX})` };
+  }
+  clearTrendHover(): void {
+    this.trendHover = null;
+    this.trendHoverRelease = null;
+  }
+  private trendMarkerAt(event: MouseEvent): TrendMarker | null {
+    const pointer = this.trendPointer(event);
+    if (!pointer) return null;
+    const { x, y, reach } = pointer;
     let best: TrendMarker | null = null,
       bestDistance = reach * reach;
     for (const marker of this.trendData.markers) {
@@ -2927,6 +3445,8 @@ export class AppComponent implements OnInit, OnDestroy {
   onTrendPointerMove(event: MouseEvent): void {
     const marker = this.trendMarkerAt(event);
     if (marker !== this.trendHover) this.trendHover = marker;
+    const release = marker ? null : this.trendReleaseAt(event);
+    if (release !== this.trendHoverRelease) this.trendHoverRelease = release;
   }
   onTrendChartClick(event: MouseEvent): void {
     const marker = this.trendMarkerAt(event);
@@ -3095,6 +3615,67 @@ export class AppComponent implements OnInit, OnDestroy {
     const date = new Date(value);
     const pad = (item: number) => String(item).padStart(2, "0");
     return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${this.formatTime(date)}`;
+  }
+  /**
+   * Step lines for the upper and lower limit across the plot, and the band
+   * between them. A limit missing from a reading leaves no line.
+   */
+  private buildTrendLimits(
+    channel: SensorChannel,
+    steps: Array<{ time?: string; low: number | null; high: number | null }>,
+    bounds: TrendBounds,
+  ): TrendLimits | null {
+    const { left, right } = this.trendPlot;
+    const unit = this.unit(channel);
+    const xAt = (time?: string) =>
+      time ? this.trendPointPosition(time, bounds.minValue, bounds).x : left;
+    const line = (key: "low" | "high") => {
+      const usable = steps.filter((step) => Number.isFinite(step[key]));
+      if (!usable.length) return null;
+      let path = "";
+      let lastY = 0;
+      usable.forEach((step, index) => {
+        const y = this.trendPointPosition(step.time ?? "", step[key] as number, bounds).y;
+        const x = index === 0 ? left : xAt(step.time);
+        path += index === 0 ? `M${x.toFixed(1)},${y.toFixed(1)}` : `H${x.toFixed(1)}V${y.toFixed(1)}`;
+        lastY = y;
+      });
+      path += `H${right.toFixed(1)}`;
+      const value = usable[usable.length - 1][key] as number;
+      return {
+        path,
+        y: lastY,
+        label: `${key === "high" ? "上限" : "下限"} ${value}${unit ? ` ${unit}` : ""}`,
+      };
+    };
+    const high = line("high"),
+      low = line("low");
+    if (!high && !low) return null;
+    // The band follows the high line forward and the low line back.
+    const band =
+      high && low
+        ? `${high.path}V${low.y.toFixed(1)}${this.reverseStepPath(low.path)}Z`
+        : "";
+    return { band, high, low };
+  }
+  /** Walks an "M x,y H.. V.." step path backwards, for closing the band. */
+  private reverseStepPath(path: string): string {
+    const points: Array<[number, number]> = [];
+    let x = 0,
+      y = 0;
+    for (const [, command, value] of path.matchAll(/([MHV])([-\d.,]+)/g)) {
+      if (command === "M") [x, y] = value.split(",").map(Number) as [number, number];
+      else if (command === "H") x = Number(value);
+      else y = Number(value);
+      points.push([x, y]);
+    }
+    return points
+      .reverse()
+      .map(([px, py]) => `L${px.toFixed(1)},${py.toFixed(1)}`)
+      .join("");
+  }
+  get trendLimits(): TrendLimits | null {
+    return this.trendData.limits;
   }
   trendPath(index: number): string {
     return this.trendData.lines[index]?.path ?? "";
@@ -3331,10 +3912,19 @@ export class AppComponent implements OnInit, OnDestroy {
   private async sendLineNotification(
     body: string,
     test = false,
+    channels: Array<{ id: string; state: string }> = [],
   ): Promise<string> {
     if (!this.session || !this.db.available) return "";
-    if (!test && !this.lineSettings?.enabled) return "";
-    const result = await this.db.notifyLine(this.session.token, body, test);
+    // With LINE off, an alarm about channels is still sent through, so the
+    // desktop app records "not notified" for them; nothing is pushed.
+    if (!test && !this.lineSettings?.enabled && !channels.length) return "";
+    const result = await this.db.notifyLine(
+      this.session.token,
+      body,
+      test,
+      channels,
+    );
+    if (result?.skipped) return "";
     if (!result?.sent)
       throw new Error(
         `LINE：${result?.message || "通知介面未就緒，請重新啟動桌面程式"}`,
@@ -3342,11 +3932,15 @@ export class AppComponent implements OnInit, OnDestroy {
     return result.message;
   }
 
-  private async emitAlarm(body: string): Promise<void> {
+  private async emitAlarm(
+    body: string,
+    channels: Array<{ id: string; state: string }> = [],
+  ): Promise<void> {
     const results = await Promise.allSettled([
       this.sendAlertNotification(body),
-      this.sendLineNotification(body),
+      this.sendLineNotification(body, false, channels),
     ]);
+    if (channels.length) void this.refreshAlarmLineStatus();
     this.alertMessage = results
       .filter((result) => result.status === "rejected")
       .map((result) =>

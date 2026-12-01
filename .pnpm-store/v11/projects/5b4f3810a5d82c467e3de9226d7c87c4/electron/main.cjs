@@ -12,6 +12,20 @@ const db = require("./database.cjs");
 const { createNotifier } = require("./notifications.cjs");
 const { createLineNotifier } = require("./line.cjs");
 const notifyLine = createLineNotifier(db.getLineDelivery);
+/**
+ * An alarm is pushed to LINE once, when it first appears; channels already
+ * notified for their current alarm are left out, and nothing is sent when
+ * none remain. Each push is recorded per channel for the 警報紀錄 page.
+ */
+async function notifyAlarmOnLine(input) {
+  const about = Array.isArray(input.channels) ? input.channels : [];
+  const channels = about.length ? db.channelsToNotify(about) : [];
+  if (about.length && !channels.length)
+    return { sent: false, skipped: true, message: "這次警報已通知過" };
+  const result = await notifyLine(input.token, input.body, false);
+  db.recordLineNotifications(input.token, channels, result);
+  return result;
+}
 // Windows DPAPI: readable only by this Windows account on this computer.
 db.configureSecretCodec({
   encrypt(text) {
@@ -60,7 +74,13 @@ function registerIpc() {
       ? db.auditAction(input.token, "設定", "測試 LINE 通知", "LINE 通知", () =>
           notifyLine(input.token, input.body, true),
         )
-      : notifyLine(input.token, input.body, false),
+      : notifyAlarmOnLine(input),
+  );
+  ipcMain.handle("alarms:notices", (_event, input) =>
+    db.queryAlarmNotices(input.token, input.filter),
+  );
+  ipcMain.handle("alarms:line-status", (_event, input) =>
+    db.currentLineNotifications(input.token, input.ids),
   );
   ipcMain.handle("db:cleanup-history", (_event, input) =>
     db.cleanupHistory(input.token, mainWindow, dialog),
@@ -111,6 +131,9 @@ function registerIpc() {
   );
   ipcMain.handle("reports:query", (_event, input) =>
     db.queryReport(input.token, input.filter),
+  );
+  ipcMain.handle("alarms:history", (_event, input) =>
+    db.queryAlarmHistory(input.token, input.filter),
   );
   ipcMain.handle("trends:query", (_event, input) =>
     db.queryTrendHistory(input.token, input.filter),

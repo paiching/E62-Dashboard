@@ -7,8 +7,12 @@ contextBridge.exposeInMainWorld("c62Db", {
     ipcRenderer.invoke("alerts:notify", { token, body, test }),
   saveLineSettings: (token, settings) =>
     ipcRenderer.invoke("line:save", { token, settings }),
-  notifyLine: (token, body, test = false) =>
-    ipcRenderer.invoke("line:notify", { token, body, test }),
+  notifyLine: (token, body, test = false, channels = []) =>
+    ipcRenderer.invoke("line:notify", { token, body, test, channels }),
+  queryAlarmNotices: (token, filter) =>
+    ipcRenderer.invoke("alarms:notices", { token, filter }),
+  currentLineNotifications: (token, ids) =>
+    ipcRenderer.invoke("alarms:line-status", { token, ids }),
   cleanupHistory: (token) =>
     ipcRenderer.invoke("db:cleanup-history", { token }),
   login: (username, password) =>
@@ -43,6 +47,8 @@ contextBridge.exposeInMainWorld("c62Db", {
     ipcRenderer.invoke("reports:query", { token, filter }),
   exportReport: (token, filter) =>
     ipcRenderer.invoke("reports:export", { token, filter }),
+  queryAlarmHistory: (token, filter) =>
+    ipcRenderer.invoke("alarms:history", { token, filter }),
   queryTrendHistory: (token, filter) =>
     ipcRenderer.invoke("trends:query", { token, filter }),
   queryAuditLog: (token, filter) =>

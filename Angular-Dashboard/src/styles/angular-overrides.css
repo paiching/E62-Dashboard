@@ -398,36 +398,6 @@ button {
   border-top: 1px solid var(--line);
   background: #f8fafc;
 }
-.report-export-details {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line);
-  background: #f8fafc;
-}
-.report-export-details label {
-  display: grid;
-  gap: 4px;
-  color: var(--muted);
-  font-size: calc(11px * var(--font-scale));
-  font-weight: 800;
-}
-.report-export-details input {
-  box-sizing: border-box;
-  width: 100%;
-  height: calc(32px * var(--font-scale));
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #fff;
-  color: var(--ink);
-  padding: 0 9px;
-}
-@media (max-width: 900px) {
-  .report-export-details {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
 .alarm-interval-setting input {
   width: 110px;
   height: calc(38px * var(--font-scale));
@@ -1524,7 +1494,8 @@ button {
   border-radius: 8px;
   overflow: hidden;
 }
-.trend-toolbar .trend-mode button {
+.trend-toolbar .trend-mode button,
+.alarm-toolbar .trend-mode button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1534,7 +1505,8 @@ button {
   font-weight: 800;
   white-space: nowrap;
 }
-.trend-toolbar .trend-mode button.active {
+.trend-toolbar .trend-mode button.active,
+.alarm-toolbar .trend-mode button.active {
   background: var(--nav);
   color: #fff;
 }
@@ -1554,7 +1526,8 @@ button {
   flex-wrap: wrap;
   gap: 6px;
 }
-.trend-toolbar .trend-ranges button {
+.trend-toolbar .trend-ranges button,
+.alarm-toolbar .trend-ranges button {
   border: 1px solid var(--line);
   border-radius: 7px;
   background: #f5f8fb;
@@ -1562,7 +1535,8 @@ button {
   font-weight: 800;
   white-space: nowrap;
 }
-.trend-toolbar .trend-ranges button.active {
+.trend-toolbar .trend-ranges button.active,
+.alarm-toolbar .trend-ranges button.active {
   background: var(--nav);
   border-color: var(--nav);
   color: #fff;
@@ -2237,4 +2211,344 @@ section.trend-workspace {
   .trend-picker-panel header > .mat-icon {
     display: none;
   }
+}
+
+/* 警報紀錄：歷史查詢 */
+.alarm-toolbar {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px 13px;
+  margin-bottom: 13px;
+}
+.alarm-toolbar label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 800;
+}
+.alarm-toolbar button {
+  height: calc(36px * var(--font-scale));
+  padding: 0 12px;
+}
+.alarm-toolbar input[type="search"] {
+  width: 160px;
+}
+.alarm-history-panel {
+  margin-top: 12px;
+}
+.alarm-history-table td {
+  vertical-align: top;
+}
+.alarm-history-table td small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+}
+.alarm-ongoing {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: #fff0d9;
+  color: var(--amber);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 900;
+}
+.alarm-history-table .alarm-trend-link {
+  padding: 6px 10px;
+  font-size: calc(12px * var(--font-scale));
+  white-space: nowrap;
+}
+.alarm-history-table .alarm-trend-link .mat-icon {
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+}
+@media (max-width: 540px) {
+  .alarm-toolbar input[type="search"] {
+    width: 100%;
+  }
+  .alarm-toolbar .trend-query label {
+    width: 100%;
+  }
+}
+
+/* 警報紀錄：LINE 通知標記 */
+.alarm-badges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.line-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid #d5dde6;
+  background: #f3f6f9;
+  color: #6b7a8b;
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 900;
+  white-space: nowrap;
+  cursor: help;
+}
+.line-badge .mat-icon {
+  width: 15px;
+  height: 15px;
+  font-size: 15px;
+}
+.line-badge.is-sent {
+  border-color: #9fdcb7;
+  background: #e5f8ec;
+  color: #0b8a3f;
+}
+.line-badge.is-failed {
+  border-color: #f0b9c1;
+  background: #fde8eb;
+  color: var(--red);
+}
+.line-badge::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 10;
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #11161d;
+  color: #fff;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 6px 18px rgba(5, 16, 29, 0.25);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s;
+  pointer-events: none;
+}
+.line-badge:hover::after,
+.line-badge:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+/* Inside the scrolling table the tip opens to the left, not above. */
+.alarm-history-table .line-badge::after {
+  top: 50%;
+  right: calc(100% + 8px);
+  bottom: auto;
+  transform: translateY(-50%);
+}
+
+/* 解除標記 */
+.release-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
+  border: 1px solid #d5dde6;
+  background: #f3f6f9;
+  color: #6b7a8b;
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 900;
+  white-space: nowrap;
+  cursor: help;
+}
+.release-badge .mat-icon {
+  width: 15px;
+  height: 15px;
+  font-size: 15px;
+}
+.release-badge.is-released {
+  border-color: #a9cdf0;
+  background: #e7f1fb;
+  color: var(--blue);
+}
+.release-badge.is-open {
+  border-color: #f3cf98;
+  background: #fff4e0;
+  color: #a5620a;
+}
+.release-badge::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 10;
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #11161d;
+  color: #fff;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 600;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 6px 18px rgba(5, 16, 29, 0.25);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s;
+  pointer-events: none;
+}
+.release-badge:hover::after,
+.release-badge:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+/* Inside scrolling tables both tips open to the left, not above. */
+.trend-events-table .line-badge::after,
+.trend-events-table .release-badge::after,
+.alarm-history-table .release-badge::after {
+  top: 50%;
+  right: calc(100% + 8px);
+  bottom: auto;
+  transform: translateY(-50%);
+}
+.alarm-history-table td .release-badge + small {
+  margin-top: 4px;
+}
+.alarm-list article.is-released {
+  opacity: 0.85;
+  background: #f8fbff;
+}
+.trend-detail-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.trend-detail-status > span:last-child {
+  flex: 1;
+  min-width: 160px;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.5;
+}
+/* The dialog explains each badge in text, so their tips are not needed. */
+.trend-detail-status .line-badge::after,
+.trend-detail-status .release-badge::after {
+  display: none;
+}
+/* A later part of the same alarm: LINE and release are on its first part. */
+.alarm-continued {
+  color: var(--muted);
+  font-size: calc(11px * var(--font-scale));
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* 趨勢圖：單一通道時的警報上下限 */
+.trend-chart .trend-limit-band {
+  fill: #148266;
+  fill-opacity: 0.07;
+  stroke: none;
+  pointer-events: none;
+}
+.trend-chart .trend-limit-line {
+  fill: none;
+  stroke: var(--red);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  stroke-opacity: 0.75;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.trend-chart .trend-limit-label {
+  fill: var(--red);
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 800;
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+/* 趨勢圖：解除警報時間線 */
+.trend-chart .trend-release-line line {
+  stroke: var(--blue);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+  stroke-opacity: 0.85;
+  vector-effect: non-scaling-stroke;
+}
+.trend-chart .trend-release-line rect {
+  fill: var(--blue);
+}
+.trend-chart .trend-release-line text {
+  fill: #fff;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 800;
+}
+.trend-chart .trend-release-line.is-hover line {
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+.trend-chart .trend-release-line {
+  pointer-events: none;
+}
+
+/* 趨勢圖：已解除的異常點（白點紅框） */
+.trend-chart .trend-marker.is-alarm.is-released {
+  fill: #fff;
+  stroke: var(--red);
+  stroke-width: 2;
+}
+.trend-chart .trend-marker.is-error.is-released {
+  fill: #fff;
+  stroke: #5f6d7c;
+  stroke-width: 1.8;
+}
+.trend-tooltip .trend-tooltip-release {
+  color: #9cc8ff;
+}
+
+/* 通道詳細視窗：標題列按鈕數量不固定（下載紀錄、看趨勢、關閉） */
+.sensor-modal-header {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
+}
+.sensor-trend-link {
+  color: var(--blue);
+}
+
+/* 趨勢圖圖例：開啟通道詳細視窗 */
+.trend-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.trend-legend .trend-legend-open {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--blue);
+}
+.trend-legend .trend-legend-open:hover {
+  background: #e7f1fb;
+  text-decoration: none;
+}
+.trend-legend .trend-legend-open .mat-icon {
+  width: 15px;
+  height: 15px;
+  font-size: 15px;
+  flex-basis: 15px;
 }

@@ -667,14 +667,28 @@
               </div>
             </div>
             <div class="trend-legend">
-              <button
+              <span
+                class="trend-legend-item"
                 *ngFor="let channel of selectedTrendChannels; let index = index"
-                (click)="toggleTrend(channel.id)"
+                ><button
+                  type="button"
+                  class="trend-legend-open"
+                  *ngIf="canOpenSensorFromTrend"
+                  (click)="openSensorFromTrend(channel)"
+                  [title]="'在儀錶板開啟 CH' + channel.id + ' 的通道詳細視窗'"
+                  [attr.aria-label]="'開啟 CH' + channel.id + ' 通道詳細視窗'"
+                >
+                  <mat-icon>monitor_heart</mat-icon></button
+                ><button
+                  type="button"
+                  (click)="toggleTrend(channel.id)"
+                  [title]="'從圖表移除 CH' + channel.id"
+                >
+                  <i [style.background]="seriesColors[index]"></i
+                  ><span>CH{{ channel.id }} {{ channel.name }}</span
+                  ><mat-icon>close</mat-icon>
+                </button></span
               >
-                <i [style.background]="seriesColors[index]"></i
-                ><span>CH{{ channel.id }} {{ channel.name }}</span
-                ><mat-icon>close</mat-icon>
-              </button>
             </div>
             <div class="trend-chart-scroll">
               <div class="trend-chart-canvas">
@@ -684,7 +698,7 @@
                 [attr.viewBox]="'0 0 1000 ' + plot.height"
                 [class.is-pointing]="trendHover"
                 (mousemove)="onTrendPointerMove($event)"
-                (mouseleave)="trendHover = null"
+                (mouseleave)="clearTrendHover()"
                 (click)="onTrendChartClick($event)"
               >
                 <rect
@@ -727,6 +741,59 @@
                   </text>
                 </g>
                 <g
+                  class="trend-release-line"
+                  *ngFor="let line of trendReleaseLines"
+                  [class.is-hover]="line === trendHoverRelease"
+                >
+                  <line
+                    [attr.x1]="line.x"
+                    [attr.x2]="line.x"
+                    y1="22"
+                    y2="382"
+                  ></line>
+                  <rect
+                    [attr.x]="line.x - 15"
+                    y="24"
+                    width="30"
+                    [attr.height]="16 * plot.scale"
+                    rx="4"
+                  ></rect>
+                  <text
+                    [attr.x]="line.x"
+                    [attr.y]="24 + 12 * plot.scale"
+                    text-anchor="middle"
+                  >
+                    解除
+                  </text>
+                </g>
+                <g class="trend-limits" *ngIf="trendLimits as limits">
+                  <path
+                    *ngIf="limits.band"
+                    class="trend-limit-band"
+                    [attr.d]="limits.band"
+                  ></path>
+                  <ng-container *ngIf="limits.high as high">
+                    <path class="trend-limit-line" [attr.d]="high.path"></path>
+                    <text
+                      class="trend-limit-label"
+                      [attr.x]="plot.left + 8"
+                      [attr.y]="high.y - 6"
+                    >
+                      {{ high.label }}
+                    </text>
+                  </ng-container>
+                  <ng-container *ngIf="limits.low as low">
+                    <path class="trend-limit-line" [attr.d]="low.path"></path>
+                    <text
+                      class="trend-limit-label"
+                      [attr.x]="plot.left + 8"
+                      [attr.y]="low.y + 15 * plot.scale"
+                    >
+                      {{ low.label }}
+                    </text>
+                  </ng-container>
+                </g>
+                <g
                   *ngFor="
                     let channel of selectedTrendChannels;
                     let index = index
@@ -742,6 +809,7 @@
                     <circle
                       *ngIf="marker.state === 'alarm'"
                       class="trend-marker is-alarm"
+                      [class.is-released]="marker.release"
                       [attr.cx]="marker.x"
                       [attr.cy]="marker.y"
                       r="4.5"
@@ -749,6 +817,7 @@
                     <path
                       *ngIf="marker.state === 'error'"
                       class="trend-marker is-error"
+                      [class.is-released]="marker.release"
                       [attr.d]="
                         'M' + marker.x + ',' + (marker.y - 9) +
                         'l5,9h-10z'
@@ -800,6 +869,19 @@
               </svg>
               <div
                 class="trend-tooltip"
+                *ngIf="trendHoverRelease as hover"
+                role="tooltip"
+                [ngStyle]="trendReleaseTooltipStyle(hover)"
+              >
+                <b>CH{{ hover.channelId }} {{ hover.name }}</b>
+                <span>已解除警報：{{ hover.release.reason }}</span>
+                <span
+                  >{{ hover.release.displayName || hover.release.username }} ·
+                  {{ formatTrendFullTime(hover.release.releasedAt) }}</span
+                >
+              </div>
+              <div
+                class="trend-tooltip"
                 *ngIf="trendHover as hover"
                 role="tooltip"
                 [ngStyle]="trendTooltipStyle(hover)"
@@ -818,6 +900,11 @@
                   }}</span
                 >
                 <span *ngIf="hover.reason">{{ hover.reason }}</span>
+                <span class="trend-tooltip-release" *ngIf="hover.release"
+                  >已解除：{{ hover.release.reason }}（{{
+                    hover.release.displayName || hover.release.username
+                  }}，{{ formatTrendFullTime(hover.release.releasedAt) }}）</span
+                >
                 <small>點擊查看詳細說明</small>
               </div>
               </div>
@@ -845,6 +932,8 @@
                       <th>筆數</th>
                       <th>極值</th>
                       <th>原因</th>
+                      <th>LINE</th>
+                      <th>解除</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -877,6 +966,26 @@
                         }}
                       </td>
                       <td class="audit-text">{{ event.reason }}</td>
+                      <ng-container *ngIf="!event.continued; else trendContinued">
+                        <td>
+                          <ng-container
+                            *ngTemplateOutlet="lineBadge; context: { $implicit: event.line }"
+                          ></ng-container>
+                        </td>
+                        <td>
+                          <ng-container
+                            *ngTemplateOutlet="
+                              releaseBadge;
+                              context: { $implicit: event.release, ongoing: event.alarmOngoing }
+                            "
+                          ></ng-container>
+                        </td>
+                      </ng-container>
+                      <ng-template #trendContinued>
+                        <td colspan="2">
+                          <span class="alarm-continued">同一次警報（延續）</span>
+                        </td>
+                      </ng-template>
                     </tr>
                   </tbody>
                 </table>
@@ -932,29 +1041,6 @@
                 <mat-icon>download</mat-icon>匯出 CSV
               </button>
             </div>
-          </div>
-          <div
-            class="report-export-details"
-            aria-label="匯出資訊"
-            *ngIf="can('reports.export-info')"
-          >
-            <label
-              >申請人<input
-                [(ngModel)]="reportApplicant"
-                placeholder="登入帳號"
-            /></label>
-            <label
-              >手機<input [(ngModel)]="reportPhone" placeholder="選填"
-            /></label>
-            <label
-              >信箱<input
-                [(ngModel)]="reportEmail"
-                type="email"
-                placeholder="選填"
-            /></label>
-            <label
-              >場域<input [(ngModel)]="reportSite" placeholder="選填"
-            /></label>
           </div>
           <ng-container *ngIf="can('reports.table')">
           <div class="table-scroll">
@@ -1191,22 +1277,208 @@
       </ng-container>
 
       <ng-container *ngIf="view === 'alarms' && canView('alarms')">
+        <section
+          class="panel alarm-toolbar"
+          *ngIf="can('alarms.history')"
+        >
+          <div class="trend-mode" role="group" aria-label="顯示模式">
+            <button
+              type="button"
+              [class.active]="alarmMode === 'current'"
+              (click)="setAlarmMode('current')"
+            >
+              <mat-icon>notifications_active</mat-icon>目前警報
+            </button>
+            <button
+              type="button"
+              [class.active]="alarmMode === 'history'"
+              (click)="setAlarmMode('history')"
+            >
+              <mat-icon>history</mat-icon>歷史查詢
+            </button>
+          </div>
+          <div class="trend-query" *ngIf="alarmMode === 'history'">
+            <div class="trend-ranges">
+              <button
+                type="button"
+                *ngFor="let range of trendRanges"
+                [class.active]="alarmHistoryRange === range.key"
+                (click)="setAlarmHistoryRange(range.key)"
+              >
+                {{ range.label }}
+              </button>
+            </div>
+            <label
+              >開始時間<input
+                type="datetime-local"
+                [(ngModel)]="alarmHistoryFrom"
+                (ngModelChange)="onAlarmHistoryTimeChange()"
+            /></label>
+            <label
+              >結束時間<input
+                type="datetime-local"
+                [(ngModel)]="alarmHistoryTo"
+                (ngModelChange)="onAlarmHistoryTimeChange()"
+            /></label>
+            <label
+              >通道<input
+                type="search"
+                [(ngModel)]="alarmHistoryQuery"
+                (keydown.enter)="searchAlarmHistory()"
+                placeholder="編號或名稱"
+            /></label>
+            <button
+              type="button"
+              class="primary-button"
+              (click)="searchAlarmHistory()"
+              [disabled]="alarmHistoryLoading"
+            >
+              <mat-icon>search</mat-icon
+              >{{ alarmHistoryLoading ? "查詢中…" : "查詢" }}
+            </button>
+          </div>
+        </section>
         <div class="alarm-filter-tabs">
           <button
             *ngFor="let tab of visibleAlarmTabs"
             [class.active]="alarmFilter === tab.key"
-            (click)="alarmFilter = tab.key"
+            (click)="selectAlarmTab(tab.key)"
           >
             {{ tab.label }}
-            <b>{{
-              tab.key === "all"
-                ? allAbnormalCount
-                : tab.key === "alarm"
-                  ? alarmCount
-                  : errorCount
-            }}</b>
+            <b>{{ alarmTabCount(tab.key) }}</b>
           </button>
         </div>
+        <ng-container *ngIf="alarmMode === 'history'">
+          <div
+            class="permission-save-message"
+            [class.is-error]="alarmHistoryFailed"
+            *ngIf="alarmHistoryMessage"
+            role="status"
+          >
+            {{ alarmHistoryMessage }}
+          </div>
+          <section class="panel table-panel alarm-history-panel">
+            <div class="table-scroll">
+              <table class="alarm-history-table">
+                <thead>
+                  <tr>
+                    <th>通道</th>
+                    <th>狀態</th>
+                    <th>開始</th>
+                    <th>結束</th>
+                    <th>持續</th>
+                    <th>筆數</th>
+                    <th>讀值</th>
+                    <th>原因</th>
+                    <th>LINE</th>
+                    <th>解除</th>
+                    <th *ngIf="canOpenAlarmInTrend"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr *ngFor="let row of alarmHistoryRows">
+                    <td>
+                      <b>CH{{ row.id }}</b><small>{{ row.name }}</small>
+                    </td>
+                    <td>
+                      <span
+                        class="trend-state"
+                        [class.is-alarm]="row.state === 'alarm'"
+                        [class.is-error]="row.state === 'error'"
+                        >{{ row.state === "alarm" ? "警報" : "異常" }}</span
+                      >
+                    </td>
+                    <td>{{ formatTrendFullTime(row.start) }}</td>
+                    <td>
+                      <span class="alarm-ongoing" *ngIf="row.ongoing"
+                        >持續中</span
+                      ><ng-container *ngIf="!row.ongoing">{{
+                        formatTrendFullTime(row.end)
+                      }}</ng-container>
+                    </td>
+                    <td>{{ alarmDuration(row) }}</td>
+                    <td>{{ row.count }}</td>
+                    <td>{{ alarmValueRange(row) }}</td>
+                    <td class="audit-text">{{ row.reason }}</td>
+                    <ng-container *ngIf="!row.continued; else historyContinued">
+                      <td>
+                        <ng-container
+                          *ngTemplateOutlet="lineBadge; context: { $implicit: row.line }"
+                        ></ng-container>
+                      </td>
+                      <td class="audit-text">
+                        <ng-container
+                          *ngTemplateOutlet="
+                            releaseBadge;
+                            context: {
+                              $implicit: row.release,
+                              ongoing: row.alarmOngoing ?? row.ongoing
+                            }
+                          "
+                        ></ng-container
+                        ><small *ngIf="row.release"
+                          >{{ row.release.reason }} ·
+                          {{ row.release.displayName || row.release.username }}</small
+                        >
+                      </td>
+                    </ng-container>
+                    <ng-template #historyContinued>
+                      <td colspan="2">
+                        <span class="alarm-continued">同一次警報（延續）</span>
+                      </td>
+                    </ng-template>
+                    <td *ngIf="canOpenAlarmInTrend">
+                      <button
+                        type="button"
+                        class="secondary-button alarm-trend-link"
+                        (click)="openAlarmInTrend(row)"
+                      >
+                        <mat-icon>trending_up</mat-icon>看趨勢
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div
+              class="empty-message"
+              *ngIf="!alarmHistoryRows.length && !alarmHistoryLoading"
+            >
+              <mat-icon>check_circle</mat-icon>
+              <h3>查詢區間內沒有警報或異常</h3>
+              <p>可以放寬時間範圍或清除通道關鍵字再查詢。</p>
+            </div>
+            <footer class="table-pagination" *ngIf="alarmHistoryTotal">
+              <label
+                >每頁<select
+                  [(ngModel)]="alarmHistoryPageSize"
+                  (ngModelChange)="searchAlarmHistory()"
+                >
+                  <option *ngFor="let size of pageSizes" [ngValue]="size">
+                    {{ size }} 筆
+                  </option>
+                </select></label
+              ><span>{{ alarmHistoryRows.length }} / {{ alarmHistoryTotal }}</span>
+              <div>
+                <button
+                  (click)="changeAlarmHistoryPage(alarmHistoryPage - 1)"
+                  [disabled]="alarmHistoryPage <= 1"
+                  aria-label="上一頁"
+                >
+                  <mat-icon>chevron_left</mat-icon></button
+                ><b>第 {{ alarmHistoryPage }} / {{ alarmHistoryPageCount }} 頁</b
+                ><button
+                  (click)="changeAlarmHistoryPage(alarmHistoryPage + 1)"
+                  [disabled]="alarmHistoryPage >= alarmHistoryPageCount"
+                  aria-label="下一頁"
+                >
+                  <mat-icon>chevron_right</mat-icon>
+                </button>
+              </div>
+            </footer>
+          </section>
+        </ng-container>
+        <ng-container *ngIf="alarmMode === 'current'">
         <section class="alarm-list">
           <article *ngFor="let channel of alarms">
             <span class="alarm-icon" [ngClass]="state(channel)"
@@ -1216,17 +1488,66 @@
               <b>CH{{ channel.id }} · {{ channel.name }}</b>
               <p>{{ reason(channel) }}</p>
             </div>
-            <span class="status-badge" [ngClass]="state(channel)">{{
-              statusLabel(state(channel))
-            }}</span
-            ><time>{{ formatTime(channel.time) }}</time>
+            <div class="alarm-badges">
+              <span class="status-badge" [ngClass]="state(channel)">{{
+                statusLabel(state(channel))
+              }}</span
+              ><ng-container *ngIf="lineNoticeShown(alarmLineStatus[channel.id])"
+                ><ng-container
+                  *ngTemplateOutlet="
+                    lineBadge;
+                    context: { $implicit: alarmLineStatus[channel.id], full: true }
+                  "
+                ></ng-container
+              ></ng-container
+              ><ng-container
+                *ngTemplateOutlet="
+                  releaseBadge;
+                  context: { $implicit: null, ongoing: true }
+                "
+              ></ng-container>
+            </div>
+            <time>{{ formatTime(channel.time) }}</time>
+          </article>
+          <article *ngFor="let channel of releasedAlarms" class="is-released">
+            <span class="alarm-icon" [ngClass]="underlyingState(channel)"
+              ><mat-icon>warning</mat-icon></span
+            >
+            <div>
+              <b>CH{{ channel.id }} · {{ channel.name }}</b>
+              <p>{{ reason(channel) }}</p>
+            </div>
+            <div class="alarm-badges">
+              <span class="status-badge" [ngClass]="underlyingState(channel)">{{
+                statusLabel(underlyingState(channel))
+              }}</span
+              ><ng-container *ngIf="lineNoticeShown(alarmLineStatus[channel.id])"
+                ><ng-container
+                  *ngTemplateOutlet="
+                    lineBadge;
+                    context: { $implicit: alarmLineStatus[channel.id], full: true }
+                  "
+                ></ng-container
+              ></ng-container
+              ><ng-container
+                *ngTemplateOutlet="
+                  releaseBadge;
+                  context: { $implicit: channel.alarm_release, ongoing: true }
+                "
+              ></ng-container>
+            </div>
+            <time>{{ formatTime(channel.time) }}</time>
           </article>
         </section>
-        <div class="panel empty-message" *ngIf="!alarms.length">
+        <div
+          class="panel empty-message"
+          *ngIf="!alarms.length && !releasedAlarms.length"
+        >
           <mat-icon>check_circle</mat-icon>
           <h3>目前沒有異常</h3>
           <p>沒有符合目前篩選條件的感應器。</p>
         </div>
+        </ng-container>
       </ng-container>
 
       <ng-container *ngIf="view === 'permissions' && canView('permissions')">
@@ -2672,13 +2993,37 @@
             ><ng-template #noLimits>—</ng-template>
           </dd>
         </div>
-        <div *ngIf="trendDetailEvent as event">
-          <dt>所屬異常事件</dt>
-          <dd>
-            {{ formatTrendTime(event.start, true) }} ～
-            {{ formatTrendTime(event.end, true) }}，連續 {{ event.count }} 筆
-          </dd>
-        </div>
+        <ng-container *ngIf="trendDetailEvent as event">
+          <div>
+            <dt>所屬異常事件</dt>
+            <dd>
+              {{ formatTrendTime(event.start, true) }} ～
+              {{ event.ongoing ? "持續中" : formatTrendTime(event.end, true) }}，連續
+              {{ event.count }} 筆
+            </dd>
+          </div>
+          <div>
+            <dt>LINE 通知</dt>
+            <dd class="trend-detail-status">
+              <ng-container
+                *ngTemplateOutlet="lineBadge; context: { $implicit: event.line }"
+              ></ng-container
+              ><span>{{ lineTip(event.line) }}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>解除狀態</dt>
+            <dd class="trend-detail-status">
+              <ng-container
+                *ngTemplateOutlet="
+                  releaseBadge;
+                  context: { $implicit: event.release, ongoing: event.alarmOngoing }
+                "
+              ></ng-container
+              ><span>{{ releaseTip(event.release, event.alarmOngoing) }}</span>
+            </dd>
+          </div>
+        </ng-container>
       </dl>
       <p class="trend-detail-advice">
         <mat-icon>lightbulb</mat-icon>{{ trendDetailAdvice }}
@@ -2808,6 +3153,17 @@
         "
       >
         <mat-icon>download</mat-icon>
+      </button>
+      <button
+        type="button"
+        class="icon-button sensor-trend-link"
+        *ngIf="canOpenAlarmInTrend"
+        (click)="openSensorTrend(selectedSensor)"
+        [disabled]="limitsSaving"
+        title="查看此感應器的即時趨勢圖"
+        aria-label="查看此感應器的即時趨勢圖"
+      >
+        <mat-icon>trending_up</mat-icon>
       </button>
       <button
         class="icon-button"
@@ -3281,3 +3637,27 @@
   (prepare)="prepareHelpStep($event)"
   (closed)="endHelpTour()"
 ></app-help-tour>
+
+<!-- LINE 通知標記：已通知／失敗／未通知 -->
+<ng-template #lineBadge let-notice let-full="full">
+  <span
+    class="line-badge"
+    tabindex="0"
+    [ngClass]="'is-' + (notice?.status ?? 'none')"
+    [attr.data-tip]="lineTip(notice)"
+    [attr.aria-label]="lineTip(notice)"
+    ><mat-icon>chat</mat-icon>{{ full ? "LINE " : "" }}{{ lineLabel(notice) }}</span
+  >
+</ng-template>
+<!-- 解除標記：已解除／未解除／已恢復 -->
+<ng-template #releaseBadge let-release let-ongoing="ongoing">
+  <span
+    class="release-badge"
+    tabindex="0"
+    [ngClass]="'is-' + releaseStatus(release, ongoing)"
+    [attr.data-tip]="releaseTip(release, ongoing)"
+    [attr.aria-label]="releaseTip(release, ongoing)"
+    ><mat-icon [svgIcon]="releaseIcon(release, ongoing)"></mat-icon
+    >{{ releaseLabel(release, ongoing) }}</span
+  >
+</ng-template>

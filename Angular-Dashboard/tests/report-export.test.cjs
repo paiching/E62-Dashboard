@@ -26,10 +26,6 @@ test("CSV export preserves negative readings and protects formula-like text", as
   const result = await db.exportReport(
     token,
     {
-      applicant: "yves",
-      phone: "0926101787",
-      email: "yves.lin@sgs.com",
-      site: "XX股份有限公司",
       from: reportDate,
       to: reportDate,
     },
@@ -49,15 +45,9 @@ test("CSV export preserves negative readings and protects formula-like text", as
     assert.ok(rows[index].includes(`,"'${names[index]}",`), rows[index]);
   }
   assert.ok(rows[4].includes(',"Sensor ""A"", freezer",'));
-  assert.ok(
-    content.includes(`"申請人","yves","開始時間","${reportDate} 00:00:00"`),
-  );
-  assert.ok(
-    content.includes(`"手機","0926101787","結束時間","${reportDate} 23:59:59"`),
-  );
-  assert.match(
-    content,
-    /"信箱","yves\.lin@sgs\.com","報表時間","\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"/,
-  );
-  assert.match(content, /"場域","XX股份有限公司"/);
+  assert.ok(content.includes('"匯出人員","系統管理員（admin）"'));
+  assert.ok(content.includes(`"開始時間","${reportDate} 00:00:00"`));
+  assert.ok(content.includes(`"結束時間","${reportDate} 23:59:59"`));
+  assert.match(content, /"報表時間","\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"/);
+  assert.doesNotMatch(content, /申請人|場域/);
 });

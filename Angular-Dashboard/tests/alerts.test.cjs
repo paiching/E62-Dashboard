@@ -26,7 +26,7 @@ const { AlarmTracker } = trackerModule.exports;
 const state = (channel) =>
   channel.st === 1 ? "error" : channel.st === 2 ? "alarm" : "ok";
 
-test("initial abnormalities, transitions, recovery and recurrence are deduplicated", () => {
+test("an alarm alerts once, when it first appears; recovery permits a new one", () => {
   const tracker = new AlarmTracker();
   assert.equal(
     tracker.collect(
@@ -48,6 +48,7 @@ test("initial abnormalities, transitions, recovery and recurrence are deduplicat
     ).length,
     0,
   );
+  // 警報 turning into 異常 without recovering is the same alarm.
   assert.equal(
     tracker.collect(
       [
@@ -56,7 +57,7 @@ test("initial abnormalities, transitions, recovery and recurrence are deduplicat
       ],
       state,
     ).length,
-    1,
+    0,
   );
   assert.equal(
     tracker.collect(
@@ -203,6 +204,8 @@ const names = [
   "sendAlertNotification",
   "sendLineNotification",
   "emitAlarm",
+  "refreshAlarmLineStatus",
+  "refreshTrendNotices",
 ];
 const methods = component.members.filter(
   (node) =>

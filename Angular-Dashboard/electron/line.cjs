@@ -81,7 +81,7 @@ function createLineNotifier(getDelivery, request = fetch) {
     try {
       const delivery = getDelivery(token, test);
       if (!test && !delivery.enabled)
-        return { sent: false, message: "LINE 通知已關閉" };
+        return { sent: false, skipped: true, message: "LINE 通知已關閉" };
       const text =
         `【${delivery.title}】${test ? "LINE 通知測試" : "異常警報"}\n` +
         String(body || "偵測到新的異常，請查看儀錶板。");

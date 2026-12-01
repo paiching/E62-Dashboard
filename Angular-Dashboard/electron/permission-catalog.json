@@ -15,14 +15,14 @@
   ] },
   { "code": "reports.view", "label": "報表資料", "type": "menu", "icon": "table_view", "children": [
     { "code": "reports.filter", "label": "查詢條件", "type": "card", "roles": ["operator", "guest"] },
-    { "code": "reports.export-info", "label": "匯出資訊", "type": "card", "roles": ["operator", "guest"] },
     { "code": "reports.table", "label": "歷史資料表", "type": "card", "roles": ["operator", "guest"] },
     { "code": "reports.export", "label": "匯出 CSV", "type": "action", "roles": ["operator"] }
   ] },
   { "code": "alarms.view", "label": "警報紀錄", "type": "menu", "icon": "notifications_active", "children": [
     { "code": "alarms.tab.all", "label": "全部", "type": "tab", "roles": ["operator", "guest"] },
     { "code": "alarms.tab.alarm", "label": "警報", "type": "tab", "roles": ["operator", "guest"] },
-    { "code": "alarms.tab.error", "label": "異常", "type": "tab", "roles": ["operator", "guest"] }
+    { "code": "alarms.tab.error", "label": "異常", "type": "tab", "roles": ["operator", "guest"] },
+    { "code": "alarms.history", "label": "歷史查詢", "type": "card", "roles": ["operator", "guest"] }
   ] },
   { "code": "sensor.detail", "label": "通道詳細視窗", "type": "dialog", "icon": "monitor_heart", "note": "由儀錶板與報表開啟", "children": [
     { "code": "sensor.reading", "label": "即時讀值與狀態", "type": "card", "roles": ["operator", "guest"] },
