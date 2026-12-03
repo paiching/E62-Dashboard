@@ -459,17 +459,45 @@
             </button>
           </div>
           <ng-container *ngIf="trendMode === 'live'">
-            <label
-              >保留點數<select [(ngModel)]="trendPointLimit">
-                <option *ngFor="let option of pointOptions" [ngValue]="option">
-                  {{ option }} 點
-                </option>
-              </select></label
-            ><small
-              class="trend-point-hint"
-              *ngIf="trendAvailablePoints < trendPointLimit"
-              >目前已累積 {{ trendAvailablePoints }} 點，資料持續累積中</small
-            ><span>更新時間：{{ formatTime(lastUpdated) }}</span>
+            <label class="trend-point-field"
+              ><span class="trend-point-control"
+                ><select
+                  [(ngModel)]="trendPointLimit"
+                  title="保留點數：圖上最多顯示最近幾筆讀值"
+                  aria-label="保留點數"
+                >
+                  <option *ngFor="let option of pointOptions" [ngValue]="option">
+                    {{ option }} 點
+                  </option></select
+                ><small
+                  class="trend-point-hint"
+                  *ngIf="trendAvailablePoints < trendPointLimit"
+                  ><mat-icon>schedule</mat-icon>已累積
+                  {{ trendAvailablePoints }} / {{ trendPointLimit }} 點</small
+                ></span
+              ></label
+            ><div class="trend-refresh-field">
+              <button
+                type="button"
+                class="trend-refresh"
+                [class.is-busy]="dataRefreshing"
+                (click)="refreshDialogOpen = true"
+                [title]="'每 ' + pollIntervalMs / 1000 + ' 秒自動更新，上次更新 ' + formatTime(lastUpdated) + '，點一下查看說明'"
+                [attr.aria-label]="
+                  dataRefreshing
+                    ? '正在更新資料'
+                    : refreshCountdown + ' 秒後自動更新資料'
+                "
+              >
+                <span
+                  class="trend-refresh-ring"
+                  [style.--progress]="refreshProgress"
+                  ><mat-icon [class.spin]="dataRefreshing">refresh</mat-icon></span
+                ><b>{{ dataRefreshing ? "更新中" : refreshCountdown + " 秒" }}</b
+                ><i></i
+                ><small>更新於 {{ formatTime(lastUpdated) }}</small>
+              </button>
+            </div>
           </ng-container>
           <div class="trend-query" *ngIf="trendMode === 'history'">
             <div class="trend-ranges">
@@ -504,7 +532,11 @@
             </button>
           </div>
           <label class="trend-marks"
-            >標示異常點<select [(ngModel)]="trendMarks">
+            ><select
+              [(ngModel)]="trendMarks"
+              title="標示異常點：選擇圖上要標出哪些點"
+              aria-label="標示異常點"
+            >
               <option value="all">警報與異常</option>
               <option value="alarm">只標警報</option>
               <option value="error">只標異常</option>
@@ -664,8 +696,7 @@
                 <mat-icon>trending_up</mat-icon>
                 <div>
                   <h3>
-                    PV {{ trendMode === "history" ? "歷史" : "即時"
-                    }}{{ trendTypeLabel }}
+                    {{ trendMode === "history" ? "歷史資料" : "即時資料" }}
                   </h3>
                   <p>
                     {{ selectedTrendChannels.length }} 個通道比較<ng-container
@@ -861,17 +892,26 @@
                   </ng-container>
                   <ng-container *ngIf="trendLatestPoint(index) as latest">
                     <circle
+                      *ngIf="latest.state !== 'error'"
                       [attr.cx]="latest.x"
                       [attr.cy]="latest.y"
-                      r="4"
-                      [style.fill]="seriesColors[index]"
+                      [attr.r]="latest.state === 'alarm' ? 5 : 4"
+                      [class.trend-latest-alarm]="latest.state === 'alarm'"
+                      [style.fill]="latest.state === 'alarm' ? null : seriesColors[index]"
                     ></circle>
+                    <path
+                      *ngIf="latest.state === 'error'"
+                      class="trend-marker is-error"
+                      [attr.d]="'M' + latest.x + ',' + (latest.y - 9) + 'l5,9h-10z'"
+                    ></path>
                     <text
                       class="trend-latest-value"
+                      [class.is-alarm]="latest.state === 'alarm'"
+                      [class.is-error]="latest.state === 'error'"
                       [attr.x]="latest.x - 7"
                       [attr.y]="latest.y - 8"
                       text-anchor="end"
-                      [style.fill]="seriesColors[index]"
+                      [style.fill]="latest.state === 'ok' ? seriesColors[index] : null"
                     >
                       {{ latest.value | number: "1.1-1" }} {{ trendUnit }}
                     </text>

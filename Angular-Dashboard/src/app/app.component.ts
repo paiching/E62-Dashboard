@@ -135,6 +135,13 @@ interface TrendBounds {
   minTime: number;
   maxTime: number;
 }
+/** Newest reading of a line; state is "ok" unless it is marked abnormal. */
+interface TrendLatest {
+  x: number;
+  y: number;
+  value: number;
+  state: TrendPoint["state"];
+}
 interface TrendMarker {
   /** Position in the chart's viewBox units. */
   x: number;
@@ -207,7 +214,7 @@ interface TrendCache {
   lines: Array<{
     path: string;
     markers: TrendMarker[];
-    latest: { x: number; y: number; value: number } | null;
+    latest: TrendLatest | null;
   }>;
   events: TrendEvent[];
   /** Every abnormal reading of every line, events not filtered. */
@@ -3292,6 +3299,7 @@ export class AppComponent implements OnInit, OnDestroy {
           ? {
               ...this.trendPointPosition(last.time, last.value as number, bounds),
               value: last.value as number,
+              state: shows(last.state) ? last.state : "ok",
             }
           : null,
       };
@@ -3807,7 +3815,7 @@ export class AppComponent implements OnInit, OnDestroy {
       y: Math.max(22, Math.min(382, y)),
     };
   }
-  trendLatestPoint(index: number): { x: number; y: number; value: number } | null {
+  trendLatestPoint(index: number): TrendLatest | null {
     return this.trendData.lines[index]?.latest ?? null;
   }
 

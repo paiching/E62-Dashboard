@@ -1929,11 +1929,123 @@ button {
 section.trend-workspace {
   grid-template-columns: minmax(0, 1fr);
 }
+/* 趨勢圖工具列：保留點數 + 累積提示 */
+.trend-point-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .trend-point-hint {
-  align-self: center;
-  color: var(--amber);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(30px * var(--font-scale));
+  padding: 0 10px;
+  border: 1px solid #f3d9a4;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #9a6200;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 800;
+  white-space: nowrap;
+}
+.trend-point-hint .mat-icon {
+  width: 15px;
+  height: 15px;
+  font-size: 15px;
+}
+/* 趨勢圖工具列：自動更新倒數，外型與其他欄位一致 */
+.trend-refresh-field {
+  display: grid;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--muted);
   font-size: calc(11px * var(--font-scale));
   font-weight: 800;
+}
+.trend-toolbar button.trend-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(36px * var(--font-scale));
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.trend-toolbar button.trend-refresh:hover {
+  border-color: #9ab9d9;
+  background: #f7fafd;
+}
+.trend-refresh-ring {
+  --progress: 0;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: calc(20px * var(--font-scale));
+  height: calc(20px * var(--font-scale));
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: conic-gradient(
+    var(--blue) calc(var(--progress) * 360deg),
+    #dce6f0 0
+  );
+  color: var(--blue);
+}
+.trend-refresh-ring::before {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  border-radius: 50%;
+  background: #fff;
+}
+.trend-refresh-ring .mat-icon {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  font-size: 12px;
+}
+.trend-refresh b {
+  min-width: 3.4em;
+  color: var(--ink);
+  font-size: calc(14px * var(--font-scale));
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.trend-refresh.is-busy b {
+  color: var(--blue);
+}
+.trend-refresh i {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+}
+.trend-refresh small {
+  color: var(--muted);
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.trend-toolbar .trend-refresh-field + .trend-marks {
+  margin-left: 0;
+}
+/* 最新一點若為警報／異常，用警報色呈現 */
+.trend-chart .trend-latest-alarm {
+  fill: var(--red);
+  stroke: #fff;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.trend-chart .trend-latest-value.is-alarm {
+  fill: var(--red);
+}
+.trend-chart .trend-latest-value.is-error {
+  fill: #5f6d7c;
 }
 .panel.trend-channel-panel {
   position: relative;
